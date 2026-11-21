@@ -133,6 +133,7 @@ function sessionAccount(context,params,continuation,state={}){accountRequired(co
 
 function detailRequest(trackIds,context,state){return request('/api/v3/song/detail',{c:JSON.stringify(trackIds.map(trackId=>({id:trackId})))},context,state);}
 function playlistRequest(playlistId,context,state){const n=state.playlistMetadataLimit??integer(state.params?.metadataLimit,1,1,5000);return request('/api/v6/playlist/detail',{id:id(playlistId),n,s:0},context,{...state,playlistMetadataLimit:n});}
+function playlistTrackIds(playlist){const raw=playlist.trackIds;if(raw==null&&integer(playlist.trackCount)===0)return [];if(!Array.isArray(raw))problem('INVALID_RESPONSE');const all=raw.map(value=>identifier(value?.id)).filter(Boolean);if(raw.length&&!all.length)problem('INVALID_RESPONSE');return all;}
 function coreEffect(context,state,type,parameters,phase){const continuation=persistPlan('pending:core:'+state.coreOperation+':',context,state,{coreEffectPhase:phase});return done({hostEffect:{type,parameters},continuation},state,context);}
 function coreContinuation(context,state,nextRequest){const continuation=persistPlan('pending:core:'+state.coreOperation+':',context,state,{nextRequest});return done({hostEffect:{type:'source.continue',parameters:{}},continuation},state,context);}
 function resumeCore(operation,params,context){const continuation=object(params.$continuation);if(!Object.keys(continuation).length)return null;const state=continuationState(context,continuation,'pending:core:'+operation+':');if(state.coreOperation!==operation||state.nonce!==continuation.state?.nonce||state.expiresAt<=Date.now())problem('UNAVAILABLE');if(continuation.effect?.ok!==true)problem(continuation.effect?.code==='CANCELLED'?'CANCELLED':'UNAVAILABLE');const pending=state.nextRequest;delete state.nextRequest;delete state.nonce;delete state.expiresAt;state.segmentRequests=0;if(state.coreEffectPhase==='playlistProof'){delete state.coreEffectPhase;const proof=object(continuation.effect.result),original=object(state.params);if(!proof.checkToken||!proof.headerAntiCheatToken)problem('UNAVAILABLE');return request('/api/playlist/'+(original.saved?'subscribe':'unsubscribe'),{id:id(original.id||original.contentId),checkToken:nonempty(proof.checkToken,16000)},context,{...state,step:'confirm'},'eapi',{headers:{'X-Netease-Check-Token':'true','X-Netease-Anti-Cheat-Token':nonempty(proof.headerAntiCheatToken,16000)}});}if(!pending)problem('INVALID_RESPONSE');return request(pending.path,pending.body,context,state,pending.mode,pending.extra);}
@@ -267,21 +268,21 @@ function respondCore(operation,response,state,context){
   case 'artistAlbums':return done(page(array(body.hotAlbums).map(albumData),p,undefined,body.more===true),state,context);
   case 'playlist':case 'likedPlaylist':{
    const playlist=object(body.playlist);if(String(playlist.id)!==String(state.playlistId||p.playlistId))problem('NOT_FOUND');
-   if(!Array.isArray(playlist.trackIds))problem('INVALID_RESPONSE');const allIds=playlist.trackIds.map(value=>id(value?.id));if(integer(playlist.trackCount)>allIds.length)problem('INVALID_RESPONSE');
-   const allowed=new Set(allIds),tracks=mapped(array(playlist.tracks).filter(value=>allowed.has(String(value?.id))),value=>{const track=trackData(value);if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}),detail={...playlistData(playlist,state.uid||knownUid(context)),trackIds:allIds,tracks};
+   const allIds=playlistTrackIds(playlist);
+   const allowed=new Set(allIds),tracks=mapped(array(playlist.tracks).filter(value=>allowed.has(String(value?.id))),value=>{const track=trackData(value);if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}),detail={...playlistData(playlist,state.uid||knownUid(context)),trackCount:allIds.length,trackIds:allIds,tracks};
    if(operation==='playlist.get'||p.metadataOnly===true)return done(detail,state,context);
    const start=offset(p),slice=allIds.slice(start,start+limit(p)),byId=new Map(tracks.map(track=>[track.trackId,track]));
    if(slice.every(id=>byId.has(id))){const values=slice.map(id=>byId.get(id)),more=start+slice.length<allIds.length;return done({items:operation==='library.likedTracks'?values.map(value=>item('track',value)):values,hasMore:more,nextCursor:more?String(start+slice.length):null,playlistId:detail.playlistId},state,context);}
    return detailRequest(slice,context,{...state,step:'playlistTracks',orderedIds:slice,nextOffset:start+slice.length,total:allIds.length,playlistId:detail.playlistId});
   }
-  case 'playlistTracks':{const tracks=new Map(array(body.songs).map(song=>[String(song.id),trackData(song)])),values=state.orderedIds.map(key=>tracks.get(key)).filter(Boolean),more=state.nextOffset<state.total;return done({items:operation==='library.likedTracks'?values.map(v=>item('track',v)):values,hasMore:more,nextCursor:more?String(state.nextOffset):null,playlistId:state.playlistId||p.playlistId},state,context);}
-  case 'savedAlbums':return done(page(array(body.data).map(v=>item('album',albumData({...v,artists:v.artists||v.artist}))),p,Number(body.count)||undefined,body.hasMore===true),state,context);
-  case 'followedArtists':return done(page(array(body.data).map(v=>item('artist',artistData(v))),p,Number(body.count)||undefined,body.hasMore===true),state,context);
+  case 'playlistTracks':{const tracks=new Map(mapped(body.songs,trackData).map(track=>[track.trackId,track])),values=state.orderedIds.map(key=>tracks.get(key)).filter(Boolean),more=state.nextOffset<state.total;return done({items:operation==='library.likedTracks'?values.map(v=>item('track',v)):values,hasMore:more,nextCursor:more?String(state.nextOffset):null,playlistId:state.playlistId||p.playlistId},state,context);}
+  case 'savedAlbums':return done(page(mapped(body.data,v=>item('album',albumData({...v,artists:v.artists||v.artist}))),p,Number(body.count)||undefined,body.hasMore===true),state,context);
+  case 'followedArtists':return done(page(mapped(body.data,v=>item('artist',artistData(v))),p,Number(body.count)||undefined,body.hasMore===true),state,context);
   case 'libraryPlaylists':{
    const playlists=array(body.playlist);
-   if(operation==='library.likedTracks'){const liked=playlists.find(v=>String(object(v.creator).userId)===state.uid&&integer(v.specialType)===5);if(!liked){if(body.more===true&&playlists.length){const next=(state.rawOffset||0)+playlists.length;return request('/api/user/playlist',{uid:state.uid,offset:next,limit:100,total:true},context,{...state,rawOffset:next},'weapi');}return done({items:[],hasMore:false},state,context);}return playlistRequest(liked.id,context,{...state,step:'likedPlaylist',playlistId:String(liked.id)});}
-   const created=operation==='library.createdPlaylists',selected=playlists.filter(v=>(String(object(v.creator).userId)===state.uid)===created),remaining=state.remaining||0;
-   const consumed=Math.min(remaining,selected.length),values=selected.slice(consumed).slice(0,limit(p)-state.collected.length);state.collected.push(...values.map(v=>item('playlist',playlistData(v,state.uid))));state.remaining=Math.max(0,remaining-consumed);
+   if(operation==='library.likedTracks'){const liked=playlists.find(v=>v&&typeof v==='object'&&String(object(v.creator).userId)===state.uid&&integer(v.specialType)===5&&identifier(v.id));if(!liked){if(body.more===true&&playlists.length){const next=(state.rawOffset||0)+playlists.length;return request('/api/user/playlist',{uid:state.uid,offset:next,limit:100,total:true},context,{...state,rawOffset:next},'weapi');}return done({items:[],hasMore:false},state,context);}return playlistRequest(liked.id,context,{...state,step:'likedPlaylist',playlistId:String(liked.id)});}
+   const created=operation==='library.createdPlaylists',selected=playlists.filter(v=>v&&typeof v==='object'&&(String(object(v.creator).userId)===state.uid)===created),remaining=state.remaining||0;
+   const consumed=Math.min(remaining,selected.length),values=selected.slice(consumed).slice(0,limit(p)-state.collected.length);state.collected.push(...mapped(values,v=>item('playlist',playlistData(v,state.uid))));state.remaining=Math.max(0,remaining-consumed);
    const base=state.rawOffset||0,next=base+playlists.length,more=body.more===true,remainingInPage=selected.length-consumed-values.length;
    state.scans++;
    if(state.collected.length<limit(p)&&more&&playlists.length){return request('/api/user/playlist',{uid:state.uid,offset:next,limit:100,total:true},context,{...state,rawOffset:next,step:'libraryPlaylists'},'weapi');}
@@ -300,7 +301,7 @@ function respondCore(operation,response,state,context){
    if(operation==='playlist.delete')return request('/api/playlist/remove',{ids:JSON.stringify([id(p.playlistId)])},context,{...state,step:'confirm'});
    if(operation==='playlist.update'){const title=p.title==null?null:requireTitle(p.title),desc=description(p.description);if(title==null&&desc==null)problem('UNSUPPORTED');if(title!=null)return request('/api/playlist/update/name',{id:id(p.playlistId),name:title},context,{...state,step:desc!=null?'descriptionAfterName':'confirm'},'weapi');return request('/api/playlist/desc/update',{id:id(p.playlistId),desc},context,{...state,step:'confirm'},'weapi');}
    const values=ids(p.trackIds);if(!values.length)problem('INVALID_RESPONSE');let op=operation==='playlist.addTracks'?'add':'del';
-   if(operation==='playlist.reorderTracks'){const original=array(playlist.trackIds).map(v=>id(v.id));if(original.length!==values.length||new Set(values).size!==values.length||values.some(v=>!original.includes(v)))problem('INVALID_RESPONSE');op='update';}
+   if(operation==='playlist.reorderTracks'){const original=playlistTrackIds(playlist);if(original.length!==values.length||new Set(values).size!==values.length||values.some(v=>!original.includes(v)))problem('INVALID_RESPONSE');op='update';}
    return request('/api/playlist/manipulate/tracks',{op,pid:id(p.playlistId),trackIds:JSON.stringify(values),imme:'true'},context,{...state,step:'confirm'});
   }
   case 'descriptionAfterName':if(Number(body.code)!==200)problem('INVALID_RESPONSE');return request('/api/playlist/desc/update',{id:id(p.playlistId),desc:p.description},context,{...state,step:'confirm'},'weapi');
@@ -417,7 +418,7 @@ function resumeFeatureEffect(state,result,context){switch(state.phase){
  case 'ursCaptcha':state.captcha=typeof result==='string'?result:nonempty(result?.validation||result?.token,20000);return continueUrs(context,state);
  case 'ursPuzzle':{const answer=object(result);if(!answer.id||!answer.question||!answer.values)problem('INVALID_RESPONSE');return ursRequest(state.ursPath,{...state.ursParameters,compId:answer.id,compQues:answer.question,compAns:JSON.stringify(answer.values)},state.ursBody,context,{...state,puzzleRetry:true});}
  case 'ursUpSms':if(result?.status==='retry'){delete state.store.ursUpSmsChallenge;state.verifyUpSms=false;delete state.captcha;return ursRequest('/uns/sdk/login/mob/sms/v1/send',{username:state.account.username},{},context,{...state,ursPhase:'send'});}if(result?.status&&result.status!=='sent')problem('INVALID_RESPONSE');state.verifyUpSms=true;return continueUrs(context,state);
- case 'webAuth':{const value=typeof result==='string'?result:result?.cookie||result?.cookies;if(typeof value!=='string')problem('INVALID_RESPONSE');state.store.cookie=value;accountRequired(context,state.store);return request('/api/nuser/account/get',{},context,{...state,step:'webAuthAccount'},'eapi');}
+ case 'webAuth':{const value=typeof result==='string'?result:result?.cookie||result?.cookies;if(typeof value!=='string')problem('INVALID_RESPONSE');state.store.cookie=value;state.store.sessionType='Web';accountRequired(context,state.store);return request('/api/nuser/account/get',{},context,{...state,step:'webAuthAccount'},'eapi');}
  case 'cloudPicked':return cloudUploadStart(context,state,result);
  case 'cloudUploaded':{if(integer(result?.status,0,200,299)===0)problem('NETWORK');const receipt=parseJson(result.body,{});if(Number(receipt.offset)!==state.file.size)problem('INVALID_RESPONSE');return cloudInfo(context,state);}
  default:problem('UNSUPPORTED');
@@ -648,10 +649,7 @@ function respondFeature(response,state,context){
  if(state.step==='shuffleInputDetail'){
   const body=parseResponse(response,state,context),playlist=object(body.playlist);
   if(String(playlist.id)!==state.playlistId)problem('NOT_FOUND');
-  if(!Array.isArray(playlist.trackIds))problem('INVALID_RESPONSE');
-  const all=playlist.trackIds.map(value=>id(value?.id));
-  if(integer(playlist.trackCount)>all.length)problem('INVALID_RESPONSE');
-  return done({playlistId:state.playlistId,ids:all,executionTimeoutMs:2000},state,context);
+  return done({playlistId:state.playlistId,ids:playlistTrackIds(playlist),executionTimeoutMs:2000},state,context);
  }
  if(state.step==='cloudShuffleAccount'){
   let body;try{body=parseResponse(response,state,context);}catch(error){if(state.accountFallback)throw error;return request('/api/nuser/account/get',{},context,{...state,accountFallback:true},'eapi');}

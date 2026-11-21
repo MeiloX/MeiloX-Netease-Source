@@ -160,10 +160,7 @@ function respondFeature(response,state,context){
  if(state.step==='shuffleInputDetail'){
   const body=parseResponse(response,state,context),playlist=object(body.playlist);
   if(String(playlist.id)!==state.playlistId)problem('NOT_FOUND');
-  if(!Array.isArray(playlist.trackIds))problem('INVALID_RESPONSE');
-  const all=playlist.trackIds.map(value=>id(value?.id));
-  if(integer(playlist.trackCount)>all.length)problem('INVALID_RESPONSE');
-  return done({playlistId:state.playlistId,ids:all,executionTimeoutMs:2000},state,context);
+  return done({playlistId:state.playlistId,ids:playlistTrackIds(playlist),executionTimeoutMs:2000},state,context);
  }
  if(state.step==='cloudShuffleAccount'){
   let body;try{body=parseResponse(response,state,context);}catch(error){if(state.accountFallback)throw error;return request('/api/nuser/account/get',{},context,{...state,accountFallback:true},'eapi');}
