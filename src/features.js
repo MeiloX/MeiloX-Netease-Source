@@ -226,7 +226,16 @@ function respondFeature(response,state,context){
   case 'podcastProgram':value=programData(body.program);if(value.id!==String(p.id||p.programId)||!value.mainSongId)problem('INVALID_RESPONSE');break;
   case 'podcastPrograms':value=programPage(body,p);break;
   case 'userPlayRecords':value=mapped(requiredList(p.allTime?body.allData:body.weekData),v=>({song:accountSongData(v.song),playCount:nonnegative(v.playCount),score:nonnegative(v.score)}));break;
-  case 'recentSongs':{const unique=new Map();for(const v of array(body.data?.list)){if(!v.data)continue;const song=accountSongData(v.data,v.playTime),old=unique.get(song.id);if(!old||Number(song.playedAt)>Number(old.playedAt))unique.set(song.id,song);}value=[...unique.values()];break;}
+  case 'recentSongs':{
+   const unique=new Map();
+   const songs=mapped(body.data?.list,record=>{
+    if(!record?.data)return null;
+    const song=accountSongData(record.data,record.playTime);
+    return song.name.trim()?song:null;
+   });
+   for(const song of songs){const old=unique.get(song.id);if(!old||Number(song.playedAt)>Number(old.playedAt))unique.set(song.id,song);}
+   value=[...unique.values()].slice(0,integer(p.limit,100,1,100));break;
+  }
   case 'listeningStatsSummary':value={totalSeconds:requiredNumber(statsData(body).totalDuration)};break;
   case 'listeningStatsReport':value=statsReport(body,p);break;
   case 'listeningStatsYears':value=statsYears(body);break;
