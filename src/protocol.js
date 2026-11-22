@@ -6,8 +6,16 @@ const WEB='https://music.163.com';
 const EDIT=['update','delete','addTracks','removeTracks','reorderTracks'];
 const QUALITIES=['jymaster','dolby','sky','jyeffect','hires','lossless','exhigh','higher','standard'];
 const CATEGORIES=['全部','华语','欧美','日语','韩语','粤语','流行','摇滚','民谣','电子','说唱','R&B/Soul','古典','ACG','影视原声','学习','工作','放松','夜晚','轻音乐','怀旧','治愈'];
-function fail(code){return {error:code};}
-function problem(code){const error=new Error(code);error.sourceCode=code;throw error;}
+function withDiagnostic(result,error){
+ const diagnostic=error?.sourceDiagnostic;
+ return diagnostic?{...result,diagnostic}:result;
+}
+function problem(code,reason,apiCode){
+ const error=new Error(code);
+ error.sourceCode=code;
+ if(reason)error.sourceDiagnostic={reason,apiCode};
+ throw error;
+}
 function array(value){return Array.isArray(value)?value:[];}
 function object(value){return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
 function text(value,max=1000){return String(value==null?'':value).slice(0,max);}
@@ -106,10 +114,11 @@ function parseJSON(serialized){
 function parseResponse(response,state,context,allow=[]){
  mergeCookies(state.store,response,context);
  if(integer(response.status,0,0,599)<200||integer(response.status,0,0,599)>=300)problem(response.status===401||response.status===403?'AUTH_EXPIRED':'NETWORK');
- let body;try{body=typeof response.body==='string'?parseJSON(response.body):object(response.body);}catch(_){problem('INVALID_RESPONSE');}
- if(!body||typeof body!=='object'||Array.isArray(body))problem('INVALID_RESPONSE');
- if(body.code==null||!Number.isInteger(Number(body.code)))problem('INVALID_RESPONSE');const code=Number(body.code);
- if((code<200||code>=300)&&!allow.includes(code))problem(code===301||code===401||code===403?'AUTH_EXPIRED':code===404?'NOT_FOUND':'UNAVAILABLE');
+ let body;try{body=typeof response.body==='string'?parseJSON(response.body):response.body;}catch(_){problem('INVALID_RESPONSE','invalid-json');}
+ if(!body||typeof body!=='object'||Array.isArray(body))problem('INVALID_RESPONSE','invalid-envelope');
+ if(body.code==null||!Number.isInteger(Number(body.code)))problem('INVALID_RESPONSE',body.code==null?'missing-api-code':'invalid-api-code');
+ const code=Number(body.code);
+ if((code<200||code>=300)&&!allow.includes(code))problem(code===301||code===401||code===403?'AUTH_EXPIRED':code===404?'NOT_FOUND':'UNAVAILABLE','api-error',code);
  return body;
 }
 function page(items,params,total,more){const start=offset(params),size=limit(params);const values=items.slice(0,size);const next=start+values.length;const hasMore=!!more&&values.length>0||Number.isFinite(total)&&next<total&&values.length>0;return {items:values,hasMore,nextCursor:hasMore?String(next):null};}

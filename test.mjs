@@ -49,6 +49,7 @@ const signed={...anonymous,config:{cookie:'MUSIC_U=fixture-session',sessionType:
 const profile={code:200,profile:{userId:7,nickname:'Fixture user',avatarUrl:'https://p1.music.126.net/cover.jpg'},account:{id:7}};
 const song=(id=42)=>({id,name:'Fixture song',ar:[{id:8,name:'Fixture artist'}],al:{id:9,name:'Fixture album',picUrl:'https://p1.music.126.net/cover.jpg'},dt:180000});
 const playlist=(id=10,owner=7,specialType=0)=>({id,name:'Fixture list',creator:{userId:owner,nickname:'Fixture user'},specialType,trackCount:2,trackIds:[{id:42},{id:42}],coverImgUrl:'https://p1.music.126.net/cover.jpg',description:'Fixture'});
+const playlistCollection=(playlist,more=false)=>({code:200,data:{playlist,more}});
 function drive(operation,params,replies,context=signed){
  let result=clone(plugin[operation](clone(params),clone(context))),requests=[];
  for(let n=0;result.request;n++){
@@ -146,10 +147,10 @@ assert.equal(value('album.get',{albumId:'9'},[{code:200,album:{id:9,name:'Album'
 assert.equal(value('artist.get',{artistId:'8'},[{code:200,data:{artist:{id:8,name:'Artist',alias:['Alias']}}}]).artistId,'8');
 assert.equal(value('account.get',{},[],anonymous),null);
 const account=value('account.get',{},[profile]);assert.equal(account.accountId,'7');assert.equal(account.displayName,'Fixture user');
-const liked=value('library.likedTracks',{limit:2},[profile,{code:200,playlist:[playlist(10,7,5)]},{code:200,playlist:playlist()},{code:200,songs:[song()]}]);
+const liked=value('library.likedTracks',{limit:2},[profile,playlistCollection([playlist(10,7,5)]),{code:200,playlist:playlist()},{code:200,songs:[song()]}]);
 assert.deepEqual(liked.items.map(v=>v.track.trackId),['42','42']);
-const created=value('library.createdPlaylists',{limit:1},[profile,{code:200,playlist:[playlist(10,7),playlist(11,8)],more:false}]);assert.equal(created.items[0].playlist.playlistId,'10');
-const saved=value('library.savedPlaylists',{limit:1},[profile,{code:200,playlist:[playlist(10,7),playlist(11,8)],more:false}]);assert.equal(saved.items[0].playlist.playlistId,'11');
+const created=value('library.createdPlaylists',{limit:1},[profile,playlistCollection([playlist(10,7)])]);assert.equal(created.items[0].playlist.playlistId,'10');
+const saved=value('library.savedPlaylists',{limit:1},[profile,playlistCollection([playlist(11,8)])]);assert.equal(saved.items[0].playlist.playlistId,'11');
 assert.equal(value('track.liked',{trackId:'42'},[profile,{code:200,ids:[42]}]),true);
 assert.deepEqual(value('track.liked',{trackId:'42',trackIds:['42','43']},[profile,{code:200,ids:[42]}]),{items:[{trackId:'42',liked:true},{trackId:'43',liked:false}]});
 assert.equal(drive('track.liked',{trackId:'42',trackIds:['42']},[profile,{code:200,ids:[43]}]).result.error,'INVALID_RESPONSE');
@@ -218,32 +219,69 @@ for(const key of ['userId','accountKey','profile'])assert.equal(verifiedAccount.
 const verifiedContext={...clone(signed),account:{userId:'7'},storage:{cookie:signed.config.cookie}};
 for(const [operation,parameters,reply,path] of [
  ['library.savedAlbums',{cursor:'30'},{code:200,data:[],count:0,hasMore:false},'/album/sublist'],
- ['library.createdPlaylists',{}, {code:200,playlist:[],more:false},'/user/playlist'],
+ ['library.createdPlaylists',{}, playlistCollection([]),'/user/playlist/create'],
  ['library.savedPlaylists',{cursor:JSON.stringify({rawOffset:100,skip:0})},{code:200,playlist:[],more:false},'/user/playlist'],
  ['library.followedArtists',{}, {code:200,data:[],hasMore:false},'/artist/sublist'],
  ['track.liked',{trackIds:['42']},{code:200,ids:['42']},'/song/like/check'],
  ['collection.saved',{type:'album',id:'9'},{code:200,isSub:true},'/album/detail/dynamic']
 ]){const reused=drive(operation,parameters,[reply],verifiedContext);assert.equal(reused.result.error,undefined);assert.equal(reused.requests.length,1);assert(new URL(reused.requests[0].url).pathname.endsWith(path));if(path==='/user/playlist')assert.equal(JSON.parse(reused.requests[0].body).uid,'7');}
 const explicitRefresh=drive('account.get',{},[{...profile,profile:{...profile.profile,nickname:'Refreshed profile'}}],verifiedContext);assert.equal(explicitRefresh.requests.length,1);assert(new URL(explicitRefresh.requests[0].url).pathname.endsWith('/account/get'));assert.equal(explicitRefresh.result.result.displayName,'Refreshed profile');
-const switchedIdentity=drive('library.createdPlaylists',{},[{code:200,playlist:[],more:false}],{...clone(verifiedContext),account:{userId:'8'},storage:{cookie:'MUSIC_U=replacement-session'}});assert.equal(switchedIdentity.requests.length,1);assert.equal(JSON.parse(switchedIdentity.requests[0].body).uid,'8');assert.equal(switchedIdentity.result.storage.accountKey,undefined);
+const switchedIdentity=drive('library.createdPlaylists',{},[playlistCollection([])],{...clone(verifiedContext),account:{userId:'8'},storage:{cookie:'MUSIC_U=replacement-session'}});assert.equal(switchedIdentity.requests.length,1);assert.equal(JSON.parse(switchedIdentity.requests[0].body).userId,'8');assert.equal(switchedIdentity.result.storage.accountKey,undefined);
 const pendingRead=clone(plugin['library.createdPlaylists']({},clone(verifiedContext)));
 assert.equal(clone(plugin.onResponse('library.createdPlaylists',{status:0,body:'',error:'NETWORK'},clone(pendingRead.state),clone(verifiedContext))).error,'NETWORK');
 for(const response of [{status:200,body:'{"code":301}'},{status:401,body:'{"code":401}'}])assert.equal(clone(plugin.onResponse('library.createdPlaylists',response,clone(pendingRead.state),clone(verifiedContext))).error,'AUTH_EXPIRED');
 for(const sessionType of ['mobile','web']){
  const context={...verifiedContext,config:{...verifiedContext.config,sessionType}};
- const listing={code:200,playlist:[playlist(10,7,5),playlist(11,8)],more:false};
- for(const [operation,expected] of [['library.createdPlaylists','10'],['library.savedPlaylists','11'],['library.likedTracks','10']]){
-  const loaded=drive(operation,{metadataOnly:true},['<html>Unexpected upstream response</html>',listing,{code:200,playlist:playlist(10,7,5)}],context);
+ for(const [operation,kind,expected] of [['library.createdPlaylists','create','10'],['library.savedPlaylists','collect','11'],['library.likedTracks','create','10']]){
+  const loaded=drive(operation,{metadataOnly:true},request=>{
+   const path=new URL(request.url).pathname;
+   if(path.endsWith('/user/playlist'))return {code:200};
+   if(path.endsWith('/playlist/detail'))return {code:200,playlist:playlist(10,7,5)};
+   assert(path.endsWith('/user/playlist/'+kind));
+   if(request.sdkConfig.mode==='weapi')return '<html>Unexpected upstream response</html>';
+   const fields=JSON.parse(request.body);
+   assert.equal(fields.userId,'7');
+   assert.equal(fields.includeRedHeart,'true');
+   if(sessionType==='web')assert.equal(fields.header.os,'pc');
+   else assert.equal(fields.header,'{}');
+   return playlistCollection([kind==='collect'?playlist(11,8):playlist(10,7,5)]);
+  },context);
   assert.equal(loaded.result.error,undefined);
   assert.deepEqual(loaded.requests.slice(0,2).map(request=>request.sdkConfig.mode),['weapi','eapi']);
   assert.equal(loaded.result.result.playlistId??loaded.result.result.items[0].playlist.playlistId,expected);
  }
 }
+const combinedFallback=drive('library.savedPlaylists',{limit:1},[{code:404},{code:404},{code:200,playlist:[playlist(11,8)],more:true}],verifiedContext);
+assert.deepEqual(combinedFallback.requests.map(request=>new URL(request.url).pathname),['/weapi/user/playlist/collect','/eapi/user/playlist/collect','/weapi/user/playlist']);
+assert.equal(combinedFallback.result.result.items[0].playlist.playlistId,'11');
+assert.deepEqual(JSON.parse(combinedFallback.result.result.nextCursor),{rawOffset:1,skip:0});
+const scopedFirst=value('library.savedPlaylists',{limit:1},[playlistCollection([playlist(11,8)],true)],verifiedContext);
+assert.deepEqual(JSON.parse(scopedFirst.nextCursor),{scoped:true,rawOffset:1,skip:0});
+const scopedNext=drive('library.savedPlaylists',{limit:1,cursor:scopedFirst.nextCursor},[{code:200},playlistCollection([playlist(12,8)])],verifiedContext);
+assert.deepEqual(scopedNext.requests.map(request=>[new URL(request.url).pathname,JSON.parse(request.body).offset]),[['/weapi/user/playlist/collect','1'],['/eapi/user/playlist/collect','1']]);
+assert.equal(scopedNext.result.result.items[0].playlist.playlistId,'12');
 const resumedLibrary=drive('library.savedPlaylists',{cursor:'{"rawOffset":100,"skip":0}',limit:1},
  [{code:200,playlist:[],more:true},{code:200,playlist:[playlist(10,7)],more:true},{code:200,playlist:[playlist(11,8)],more:false}],verifiedContext);
 assert.deepEqual(resumedLibrary.requests.map(request=>[request.sdkConfig.mode,JSON.parse(request.body).offset]),[['weapi',100],['eapi',100],['eapi',101]]);
 assert.equal(resumedLibrary.result.result.items[0].playlist.playlistId,'11');
-assert.equal(drive('library.createdPlaylists',{},[{code:200},{code:200,playlist:{}}],verifiedContext).result.error,'INVALID_RESPONSE');
+assert.equal(drive('library.createdPlaylists',{},[{code:200},{code:200,playlist:{}},{code:200},{code:200,playlist:{}}],verifiedContext).result.error,'INVALID_RESPONSE');
+assert.equal(drive('library.savedPlaylists',{cursor:scopedFirst.nextCursor},[{},{}],verifiedContext).requests.length,2);
+const diagnosticOperation='library.createdPlaylists';
+let diagnosticFrame=plugin[diagnosticOperation]({},verifiedContext);
+for(const [reply,expected] of [
+ ['<html>private response message</html>',{reason:'invalid-json'}],
+ ['{"code":404,"message":"private response message"}',{reason:'api-error',apiCode:404}],
+ ['{"code":200,"playlist":{}}',{reason:'invalid-playlist-list',apiCode:200}],
+ ['{"code":200,"playlist":[],"more":true}',{reason:'empty-playlist-page',apiCode:200}],
+]){
+ diagnosticFrame=plugin.onResponse(diagnosticOperation,{status:200,body:reply},diagnosticFrame.state,verifiedContext);
+ assert.deepEqual(clone(diagnosticFrame.diagnostic),expected);
+}
+assert.equal(diagnosticFrame.error,'INVALID_RESPONSE');
+const missingLibraryIndex=drive('library.likedTracks',{metadataOnly:true},[
+ playlistCollection([playlist(10,7,5)]),{code:200,playlist:{...playlist(),trackIds:null}},
+],verifiedContext);
+assert.deepEqual(missingLibraryIndex.result.diagnostic,{reason:'missing-track-index'});
 assert.deepEqual(value('feature.invoke',{feature:'login',action:'exportSession'},[],signed),{label:'MUSIC_U',value:'fixture-session'});assert.equal(drive('feature.invoke',{feature:'login',action:'exportSession'},[],anonymous).result.error,'AUTH_REQUIRED');
 assert.deepEqual(value('feature.invoke',{feature:'login',action:'sessionState'},[],signed),{authenticated:true,kind:'mobile'});assert.deepEqual(value('feature.invoke',{feature:'login',action:'sessionState'},[],anonymous),{authenticated:false,kind:null});
 const loggedOut={...signed,storage:{cookie:''}};assert.equal(value('account.get',{},[],loggedOut),null);
@@ -396,10 +434,10 @@ const driftedShuffleInput=drive('feature.invoke',{feature:'discovery',action:'sh
 const missingShuffleInput=drive('feature.invoke',{feature:'discovery',action:'shuffleInput',parameters:{playlistId:'10'}},[{code:200,playlist:{...playlist(),trackCount:3,trackIds:null}}]);assert.equal(missingShuffleInput.result.error,'INVALID_RESPONSE');
 const corruptShuffleInput=drive('feature.invoke',{feature:'discovery',action:'shuffleInput',parameters:{playlistId:'10'}},[{code:200,playlist:{...playlist(),trackCount:1,trackIds:[{id:'bad'}]}}]);assert.equal(corruptShuffleInput.result.error,'INVALID_RESPONSE');
 const emptyShuffleInput=drive('feature.invoke',{feature:'discovery',action:'shuffleInput',parameters:{playlistId:'10'}},[{code:200,playlist:{...playlist(),trackCount:0,trackIds:null}}]);assert.deepEqual(emptyShuffleInput.result.result.ids,[]);
-const driftedLiked=drive('library.likedTracks',{metadataOnly:true,metadataLimit:30},[{code:200,playlist:[null,playlist(200,7,5)]},{code:200,playlist:{...playlist(200,7,5),trackCount:1773,trackIds:[{id:42},{id:null},{id:43}],tracks:[song(42),song(43)]}}],{...clone(signed),account:{userId:'7'},storage:{cookie:signed.config.cookie}});assert.equal(driftedLiked.result.error,undefined);assert.deepEqual(driftedLiked.result.result.trackIds,['42','43']);assert.equal(driftedLiked.result.result.trackCount,2);
+const driftedLiked=drive('library.likedTracks',{metadataOnly:true,metadataLimit:30},[playlistCollection([null,playlist(200,7,5)]),{code:200,playlist:{...playlist(200,7,5),trackCount:1773,trackIds:[{id:42},{id:null},{id:43}],tracks:[song(42),song(43)]}}],{...clone(signed),account:{userId:'7'},storage:{cookie:signed.config.cookie}});assert.equal(driftedLiked.result.error,undefined);assert.deepEqual(driftedLiked.result.result.trackIds,['42','43']);assert.equal(driftedLiked.result.result.trackCount,2);
 const underCountedPlaylist=drive('playlist.get',{playlistId:'10',metadataLimit:30},[{code:200,playlist:{...playlist(),trackCount:1,trackIds:[{id:42},{id:43}],tracks:[song(42)]}}]);assert.equal(underCountedPlaylist.result.error,undefined);assert.equal(underCountedPlaylist.result.result.trackCount,2);assert.deepEqual(underCountedPlaylist.result.result.trackIds,['42','43']);
-const resilientPlaylists=value('library.createdPlaylists',{limit:10},[profile,{code:200,playlist:[null,{id:'bad',creator:{userId:7}},playlist(10,7)],more:false}]);assert.deepEqual(resilientPlaylists.items.map(v=>v.playlist.playlistId),['10']);
-const mixedPlaylistRows={code:200,playlist:[{...playlist(9),name:' '},{...playlist(),id:'bad'},playlist(10),playlist(11)],more:false};
+const resilientPlaylists=value('library.createdPlaylists',{limit:10},[profile,playlistCollection([null,{...playlist(),id:'bad'},playlist(10,7)])]);assert.deepEqual(resilientPlaylists.items.map(v=>v.playlist.playlistId),['10']);
+const mixedPlaylistRows=playlistCollection([{...playlist(9),name:' '},{...playlist(),id:'bad'},playlist(10),playlist(11)]);
 const firstValidList=value('library.createdPlaylists',{limit:1},[mixedPlaylistRows],verifiedContext);
 assert.equal(firstValidList.items[0].playlist.playlistId,'10');
 const lastValidList=value('library.createdPlaylists',{limit:1,cursor:firstValidList.nextCursor},[mixedPlaylistRows],verifiedContext);
@@ -415,7 +453,7 @@ const visibleSnapshot=drive('playlist.get',{playlistId:'10',metadataLimit:5000},
 assert.deepEqual(visibleSnapshot.result.result.trackIds,snapshotIds);assert.equal(visibleSnapshot.result.result.tracks.length,1000);assert.equal(visibleSnapshot.requests.length,1);assert.equal(visibleSnapshot.result.storage.playlistShuffleSnapshot,undefined);
 const withSnapshot={...clone(snapshotContext),storage:clone(visibleSnapshot.result.storage)};
 const fetchedInput=drive('feature.invoke',{feature:'discovery',action:'shuffleInput',parameters:{playlistId:'10'}},[{code:200,playlist:snapshotPlaylist}],withSnapshot);assert.deepEqual(fetchedInput.result.result.ids,snapshotIds);assert.equal(fetchedInput.requests.length,1);assert.equal(fetchedInput.result.storage.playlistShuffleSnapshot,undefined);
-const likedMetadata=drive('library.likedTracks',{metadataOnly:true,metadataLimit:5000},[{code:200,playlist:[playlist(200,7,5)]},{code:200,playlist:{...snapshotPlaylist,id:200,specialType:5,tracks:snapshotIds.slice(0,1000).map(song)}}],snapshotContext);assert.equal(likedMetadata.result.error,undefined);assert.equal(likedMetadata.requests.length,2);assert.equal(likedMetadata.result.result.playlistId,'200');assert.deepEqual(likedMetadata.result.result.trackIds,snapshotIds);assert.equal(likedMetadata.result.result.tracks.length,1000);assert.equal(likedMetadata.result.result.items,undefined);
+const likedMetadata=drive('library.likedTracks',{metadataOnly:true,metadataLimit:5000},[playlistCollection([playlist(200,7,5)]),{code:200,playlist:{...snapshotPlaylist,id:200,specialType:5,tracks:snapshotIds.slice(0,1000).map(song)}}],snapshotContext);assert.equal(likedMetadata.result.error,undefined);assert.equal(likedMetadata.requests.length,2);assert.equal(likedMetadata.result.result.playlistId,'200');assert.deepEqual(likedMetadata.result.result.trackIds,snapshotIds);assert.equal(likedMetadata.result.result.tracks.length,1000);assert.equal(likedMetadata.result.result.items,undefined);
 const snapshotCloud=drive('feature.invoke',{feature:'discovery',action:'cloudShuffle',parameters:{playlistId:'10',songId:'42'}},[{code:200,data:{songIds:completeShuffleIds.map(id=>({id})),songData:completeShuffleIds.slice(0,30).map(id=>song(id))}}],withSnapshot);assert.deepEqual(snapshotCloud.result.result.order,completeShuffleIds);assert(Buffer.byteLength(JSON.stringify(snapshotCloud.result))<256*1024);assert.equal(snapshotCloud.result.storage.cookie,signed.config.cookie);
 // Policy requests only fetch official experiment configuration; all ordering stays native.
 const abReply=(name,group,clientConfig={})=>({status:200,body:JSON.stringify({code:200,data:[{abtestname:name,abtestgroup:group,clientConfig}]})});
@@ -496,7 +534,7 @@ const readOnlyPodcast=flow('podcastHome',{},podcastHomeResponse,()=>assert.fail(
  if(frame.result?.hostEffect){assert.equal(frame.storage,undefined);assert.equal(frame.result.continuation.key,undefined);assert(frame.result.continuation.inline);assert.equal(frame.result.continuation.inline.store,undefined);}
 });
 assert.deepEqual(readOnlyPodcast.result,podcastHome.result);assert.equal(readOnlyPodcast.effects.length,1);assert.deepEqual(readOnlyPodcast.storage,readOnlyBefore);
-const readOnlySparse=continuedCore('library.savedPlaylists',{limit:1},request=>{const path=new URL(request.url).pathname,payload=JSON.parse(request.body);assert(path.endsWith('/user/playlist'));return payload.offset<400?{code:200,playlist:Array.from({length:100},(_,i)=>playlist(1000+payload.offset+i)),more:true}:{code:200,playlist:[playlist(999,8)],more:false};},readOnlyContext);
+const readOnlySparse=continuedCore('library.savedPlaylists',{limit:1},request=>{const path=new URL(request.url).pathname,payload=JSON.parse(request.body);assert(path.endsWith('/user/playlist/collect'));return Number(payload.offset)<4?playlistCollection([null],true):playlistCollection([playlist(999,8)]);},readOnlyContext);
 assert.equal(readOnlySparse.result.items[0].playlist.playlistId,'999');assert.equal(readOnlySparse.segments,1);assert.deepEqual(readOnlySparse.storage,readOnlyBefore);
 const purePodcastStart=clone(plugin['feature.invoke']({feature:'podcasts',action:'podcastHome',parameters:{}},clone(readOnlyContext)));purePodcastStart.state.segmentRequests=4;
 const purePodcastPending=clone(plugin.onResponse('feature.invoke',podcastHomeResponse(purePodcastStart.request,purePodcastStart.state,0),purePodcastStart.state,clone(readOnlyContext)));
@@ -504,8 +542,8 @@ const purePodcastCancelled=clone(plugin['feature.invoke']({feature:'podcasts',ac
 assert.deepEqual(purePodcastCancelled.result,{status:'cancelled',code:'CANCELLED'});assert.equal(purePodcastCancelled.storage,undefined);
 const mismatchedInline=clone(purePodcastPending.result.continuation);mismatchedInline.inline.params.action='podcasts';
 assert.equal(clone(plugin['feature.invoke']({feature:'podcasts',action:'podcastHome',parameters:{$continuation:{state:mismatchedInline,effect:{ok:true,result:null},token:'owned-inline-token'}}},clone(readOnlyContext))).error,'UNAVAILABLE');
-const sparse=continuedCore('library.savedPlaylists',{limit:1},request=>{const path=new URL(request.url).pathname,payload=JSON.parse(request.body);if(path.endsWith('/nuser/account/get'))return profile;assert(path.endsWith('/user/playlist'));return payload.offset<400?{code:200,playlist:Array.from({length:100},(_,i)=>playlist(1000+payload.offset+i)),more:true}:{code:200,playlist:[playlist(999,8)],more:false};});assert.equal(sparse.result.items[0].playlist.playlistId,'999');assert.equal(sparse.segments,1);assert(!Object.keys(sparse.storage).some(key=>key.startsWith('pending:core:')));
-const lateLiked=continuedCore('library.likedTracks',{limit:2},request=>{const path=new URL(request.url).pathname,payload=JSON.parse(request.body);if(path.endsWith('/nuser/account/get'))return profile;if(path.endsWith('/user/playlist'))return payload.offset<200?{code:200,playlist:Array.from({length:100},(_,i)=>playlist(1000+payload.offset+i,8)),more:true}:{code:200,playlist:[playlist(10,7,5)],more:false};if(path.endsWith('/playlist/detail'))return {code:200,playlist:playlist()};return {code:200,songs:[song()]};});assert.deepEqual(lateLiked.result.items.map(item=>item.track.trackId),['42','42']);assert.equal(lateLiked.segments,1);
+const sparse=continuedCore('library.savedPlaylists',{limit:1},request=>{const path=new URL(request.url).pathname,payload=JSON.parse(request.body);if(path.endsWith('/nuser/account/get'))return profile;assert(path.endsWith('/user/playlist/collect'));return Number(payload.offset)<4?playlistCollection([null],true):playlistCollection([playlist(999,8)]);});assert.equal(sparse.result.items[0].playlist.playlistId,'999');assert.equal(sparse.segments,1);assert(!Object.keys(sparse.storage).some(key=>key.startsWith('pending:core:')));
+const lateLiked=continuedCore('library.likedTracks',{limit:2},request=>{const path=new URL(request.url).pathname,payload=JSON.parse(request.body);if(path.endsWith('/nuser/account/get'))return profile;if(path.endsWith('/user/playlist/create'))return Number(payload.offset)<2?playlistCollection([playlist(1000+Number(payload.offset))],true):playlistCollection([playlist(10,7,5)]);if(path.endsWith('/playlist/detail'))return {code:200,playlist:playlist()};return {code:200,songs:[song()]};});assert.deepEqual(lateLiked.result.items.map(item=>item.track.trackId),['42','42']);assert.equal(lateLiked.segments,1);
 assert.equal(drive('track.like',{trackId:'42',liked:true},[profile,{}]).result.error,'INVALID_RESPONSE');
 assert.equal(drive('feature.invoke',{feature:'messages',action:'sendPrivateText',parameters:{userIds:['9'],message:'Hi'}},[{}]).result.error,'INVALID_RESPONSE');
 // Public online reads stay available without a local account.
