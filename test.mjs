@@ -31,6 +31,7 @@ assert(!manifest.concurrentReadOperations.includes('account.get'));
 for(const operation of manifest.concurrentReadOperations){assert(manifest.capabilities.includes(operation));assert(!['track.like','collection.save','playlist.create','playlist.update','playlist.delete','playlist.addTracks','playlist.removeTracks','playlist.reorderTracks'].includes(operation));}
 for(const [feature,actions]of Object.entries(manifest.concurrentReadFeatures))for(const action of actions)assert(manifest.features[feature].includes(action));
 assert.deepEqual(manifest.concurrentReadFeatures.cloud,['cloudSongs']);assert(manifest.concurrentReadFeatures.podcasts.includes('podcastHome'));assert(manifest.concurrentReadFeatures.social.includes('songWiki'));assert(manifest.concurrentReadFeatures.login.includes('sessionState'));
+assert.deepEqual(manifest.concurrentReadFeatures.playback,['alternateVersion']);
 assert.equal(manifest.concurrentReadFeatures.history,undefined);assert(!manifest.concurrentReadFeatures.login.includes('logout'));assert(!manifest.concurrentReadFeatures.cloud.includes('uploadCloudSong'));
 // Contract model for the host's hostname-only network grant matching.
 function hasNetworkGrant(host){
@@ -68,11 +69,26 @@ function value(operation,params,replies,context){const {result}=drive(operation,
 for(const type of ['track','album','artist','playlist']){
  const row=type==='track'?song():type==='album'?{id:9,name:'Album',artists:[{id:8,name:'Artist'}],size:2,publishTime:1700000000000}:type==='artist'?{id:8,name:'Artist',alias:['Alias']} :playlist();
  const field={track:'songs',album:'albums',artist:'artists',playlist:'playlists'}[type];
- const result=value('catalog.search',{type,query:'Fixture',limit:2},[{code:200,result:{[field]:[row]}}]);
+ const {result:{result},requests}=drive('catalog.search',{type,query:'Fixture',limit:2},[{code:200,result:{[field]:[row]}}]);
+ assert.equal(new URL(requests[0].url).pathname,type==='track'?'/api/cloudsearch/pc':'/api/search/get/');
  assert.equal(result.items[0].type,type);
  assert.equal(typeof result.items[0][type][type==='track'?'trackId':type+'Id'],'string');
  if(type==='album')assert.equal(result.items[0].album.publishedAtMs,1700000000000);
  if(type==='artist')assert.deepEqual(result.items[0].artist.alternateNames,['Alias']);
+}
+const alternateOrigin={...song(),noCopyrightRcmd:{type:2,songId:null}};
+const trackSearchParams={query:'Fixture',limit:1,cursor:'2'};
+const cloudTrackSearch=drive('catalog.search',trackSearchParams,[{code:200,result:{songCount:5,songs:[alternateOrigin]}}]);
+assert.equal(cloudTrackSearch.requests[0].errorResponse,true);
+assert.deepEqual(JSON.parse(cloudTrackSearch.requests[0].body),{s:'Fixture',type:1,limit:1,offset:2});
+assert.equal(cloudTrackSearch.result.result.items[0].track.hasAlternateVersion,true);
+assert.equal(cloudTrackSearch.result.result.nextCursor,'3');
+assert.deepEqual(value('catalog.search',trackSearchParams,[{code:200,result:{songCount:0}}]),{items:[],hasMore:false,nextCursor:null});
+for(const failedSearch of [{code:500},{code:200,result:{songCount:1}},{code:200,result:{songs:{}}},{code:200,result:{songs:[{id:0}]}}]){
+ const legacySearch=drive('catalog.search',trackSearchParams,[failedSearch,{code:200,result:{songs:[song()]}}]);
+ assert.equal(new URL(legacySearch.requests[1].url).pathname,'/api/search/get/');
+ assert.equal(legacySearch.requests[1].errorResponse,undefined);
+ assert.equal(legacySearch.result.result.items[0].track.hasAlternateVersion,undefined);
 }
 const captured=JSON.parse(readFileSync(new URL('test/fixtures/public-catalog.json',import.meta.url)));
 for(const type of ['track','album','artist','playlist']){const projected=value('catalog.search',{type,query:'HOYO-MiX',limit:1},[captured.responses[type]],anonymous);assert.equal(projected.items.length,1);assert.equal(projected.items[0].type,type);}
@@ -81,6 +97,13 @@ for(const playCount of [undefined,null,-1,1.5,true,'unknown',Number.MAX_SAFE_INT
 assert.equal(value('feed.discover',{},[{code:200,playlists:[{...playlist(),playCount:4500000000}],more:false}]).sections[0].items[0].playlist.playCount,4500000000);
 assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[song()]}]).trackId,'42');
 assert.equal(value('catalog.track',{trackId:'43'},[{code:200,songs:[song()]}]),null);
+assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[alternateOrigin]}]).hasAlternateVersion,true);
+assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[alternateOrigin],privileges:[{id:42,st:-200,pl:0,plLevel:'none'}]}]).hasAlternateVersion,true);
+assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[alternateOrigin],privileges:[{id:99,cs:true,st:0,pl:320000,plLevel:'exhigh'}]}]).hasAlternateVersion,true);
+assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[alternateOrigin],privileges:[{id:42,cs:true,st:0,pl:0,plLevel:'none'}]}]).hasAlternateVersion,undefined);
+assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[alternateOrigin],privileges:[{id:42,st:0,pl:320000,plLevel:'exhigh'}]}]).hasAlternateVersion,undefined);
+assert.equal(value('catalog.search',trackSearchParams,[{code:200,result:{songCount:1,songs:[{...alternateOrigin,privilege:{id:42,cs:true}}]}}]).items[0].track.hasAlternateVersion,undefined);
+assert.equal(value('catalog.track',{trackId:'42'},[{code:200,songs:[{...song(),noCopyrightRcmd:{type:5}}]}]).hasAlternateVersion,undefined);
 for(const count of [3,8,20,30]){
  const trackIds=Array.from({length:count},(_,index)=>String(1000+index));
  const batch=drive('catalog.tracks',{trackIds},[{code:200,songs:trackIds.toReversed().map(id=>song(id))}]);
@@ -188,6 +211,27 @@ assert.equal(qualities.requests.length,1);assert.equal(qualities.requests[0].sdk
 for(const resource of [null,{}, {br:0,fid:0,size:0},{br:-1,fid:'invalid',size:true}])assert.deepEqual(value('playback.qualities',{trackId:'42'},[{code:200,songs:[{...song(),l:resource}]}]),[]);
 assert.deepEqual(value('playback.qualities',{trackId:'42'},[{code:200,songs:[song()],privileges:[{id:43,flag:65536}]}]),[]);assert.deepEqual(value('playback.qualities',{trackId:'42'},[{code:200,songs:[song(43)],privileges:[{id:42,flag:65536}]}]),[]);
 assert.equal(drive('playback.qualities',{trackId:'42'},[{code:301}]).result.error,'AUTH_EXPIRED');assert.equal(drive('playback.qualities',{trackId:'42'},[{code:500}]).result.error,'UNAVAILABLE');
+const alternateParams={feature:'playback',action:'alternateVersion',parameters:{trackId:'42'}};
+const alternateData={originSong:alternateOrigin,type:4,rcmd:song(43),sp:{id:43,st:0,pl:320000,plLevel:'exhigh'}};
+const alternate=drive('feature.invoke',alternateParams,[{code:200,data:alternateData}],{...anonymous,readOnlyStorage:true});
+assert.equal(alternate.requests[0].url,'https://interface.music.163.com/api/song/copyright/rcmd');
+assert.equal(alternate.requests[0].method,'POST');assert.equal(alternate.requests[0].sdkConfig.mode,'api');
+assert.deepEqual(JSON.parse(alternate.requests[0].body),{songid:'42'});
+assert.deepEqual(alternate.result,{result:value('catalog.track',{trackId:'43'},[{code:200,songs:[song(43)]}])});
+assert.equal(value('feature.invoke',alternateParams,[{code:200,data:{...alternateData,rcmd:{...song(43),noCopyrightRcmd:{type:2}}}}]).hasAlternateVersion,undefined);
+for(const data of [
+ {originSong:alternateOrigin},
+ {...alternateData,type:5},
+ {...alternateData,originSong:song(44)},
+ {...alternateData,rcmd:song(42)},
+ {...alternateData,rcmd:song(0)},
+ {...alternateData,rcmd:{...song(43),name:' '}},
+ {...alternateData,rcmd:{...song(43),st:-200}},
+ {...alternateData,sp:{...alternateData.sp,id:44}},
+ {...alternateData,sp:{...alternateData.sp,st:-200}},
+ {...alternateData,sp:{...alternateData.sp,pl:0}},
+])assert.equal(value('feature.invoke',alternateParams,[{code:200,data}]),null);
+assert.equal(value('feature.invoke',alternateParams,[{code:404}]),null);
 const discovery=value('feed.discover',{limit:2},[{code:200,playlists:[playlist()],more:false}]);assert.equal(discovery.sections[0].items[0].playlist.playlistId,'10');
 const home=value('feed.home',{limit:2},[{code:200,data:{blocks:[]}},{code:200,result:[{id:10,name:'Public list',picUrl:'https://p1.music.126.net/cover.jpg'}]}]);assert.equal(home.sections[0].items[0].playlist.playlistId,'10');
 const conversations=value('feature.invoke',{feature:'messages',action:'privateConversations'},[{code:200,msgs:[{fromUser:{userId:9,nickname:'Sender'},toUser:{userId:7,nickname:'Fixture user'},lastMsg:JSON.stringify({msg:'Hello'}),lastMsgTime:123,newMsgCount:1}]}]);assert.equal(conversations[0].fromUser.id,'9');assert.equal(conversations[0].summary,'Hello');
@@ -204,7 +248,7 @@ assert.equal(value('feature.invoke',{feature:'together',action:'listenTogetherSt
 assert.equal(value('feature.invoke',{feature:'together',action:'createListenTogetherRoom'},[{code:200,data:{roomInfo:room}}]).creatorId,'7');
 assert.equal(value('feature.invoke',{feature:'together',action:'checkListenTogetherRoom',parameters:{roomId:'room-1'}},[{code:200,data:{joinable:false,copywriting:'Closed'}}]).second,'Closed');
 const command=drive('feature.invoke',{feature:'together',action:'reportListenTogetherCommand',parameters:{roomId:'room-1',command:'Previous',targetSongId:'42',clientSequence:2}},[{code:200}]);assert.equal(JSON.parse(JSON.parse(command.requests[0].body).commandInfo).commandType,'PREV');
-const match=value('feature.invoke',{feature:'recognition',action:'match',parameters:{fingerprint:'fixture',duration:3}},[{code:200,data:{result:[{song:song(),startTime:1000}]}}],anonymous);assert.equal(match[0].id,'42');
+const match=value('feature.invoke',{feature:'recognition',action:'match',parameters:{fingerprint:'fixture',duration:3}},[{code:200,data:{result:[{song:alternateOrigin,startTime:1000}]}}],anonymous);assert.equal(match[0].id,'42');assert.equal(match[0].hasAlternateVersion,true);
 const rawTokenContext={...clone(signed),config:{cookie:'padded-token==',sessionType:'mobile'}};const rawTokenRequest=clone(plugin['account.get']({},rawTokenContext));assert(rawTokenRequest.request.headers.Cookie.includes('MUSIC_U=padded-token=='));
 const refreshed=drive('account.get',{},[{...profile,setCookies:['MUSIC_U=refreshed; Path=/; HttpOnly','__csrf=fixture-csrf; Path=/']}]);assert.equal(refreshed.result.storage.cookie,'MUSIC_U=refreshed; __csrf=fixture-csrf');
 assert.equal(value('feature.invoke',{feature:'login',action:'logout'},[],signed),true);
@@ -501,7 +545,14 @@ assert.equal(value('feature.invoke',{feature:'discovery',action:'searchCategorie
 const episodes=value('feature.invoke',{feature:'podcasts',action:'podcastPrograms',parameters:{radioId:'4',offset:10,limit:2}},[{code:200,count:20,more:true,programs:[{id:30,name:'Episode',duration:180000,radio:{id:4,name:'Podcast'},mainSong:{id:42}},{id:0,name:'Malformed episode'}]}],anonymous);assert.equal(episodes.programs.length,1);assert.equal(episodes.fetchedCount,2);assert.equal(episodes.totalCount,20);assert.equal(episodes.programs[0].mainSongId,'42');
 const report=value('feature.invoke',{feature:'stats',action:'listeningStatsReport',parameters:{period:'Week'}},[{code:200,data:{startTime:1700000000000,endTime:1700600000000,listenTimeDistributionBlock:{playDuration:120,listenDays:2,durationDetails:[{period:'2026-11-06',duration:5,podcastDuration:2,audiobookDuration:1}],sections:[{type:'maxPlayRcmdChannel',value:20}]}}}]);assert.equal(report.totalMinutes,120);assert.equal(report.bins[0].durationMinutes,8);assert.equal(report.sections[0].type,'RecommendedSongsPercent');
 const history=drive('feature.invoke',{feature:'history',action:'recordPlaybackStart',parameters:{songId:'42',startedAtMs:1700000000000,source:'foreign-source',sourceId:'42'}},[{code:200}]);const startLog=JSON.parse(JSON.parse(history.requests[0].body).logs)[0];assert.equal(startLog.action,'startplay');assert.equal(startLog.json.startlogtime,1700000000);assert.equal(startLog.json.logtime,1700000000000);assert.equal(startLog.json.source,'track');assert.equal(startLog.json.time,undefined);
-const wiki=value('feature.invoke',{feature:'social',action:'songWiki',parameters:{songId:'42'}},[{code:200,data:{blocks:[{code:'SONG_PLAY_ABOUT_SIMILAR_SONG',creatives:[{resources:[{resourceType:'song',resourceId:'43',uiElement:{mainTitle:{title:'Similar song'},subTitle:{title:'Artist'}}}]}]}]}}],anonymous);assert.equal(wiki.similarSongs[0].id,'43');assert.equal(wiki.similarSongs[0].artist,'Artist');
+const wikiBody={code:200,data:{blocks:[{code:'SONG_PLAY_ABOUT_SIMILAR_SONG',creatives:[{resources:[{resourceType:'song',resourceId:'43',uiElement:{mainTitle:{title:'Similar song'},subTitle:{title:'Artist'}}}]}]}]}};
+const wikiParams={feature:'social',action:'songWiki',parameters:{songId:'42'}};
+const wiki=drive('feature.invoke',wikiParams,[wikiBody,{code:200,songs:[{...alternateOrigin,id:43}]}],anonymous);
+assert.equal(new URL(wiki.requests[1].url).pathname,'/api/v3/song/detail');
+assert.deepEqual(JSON.parse(JSON.parse(wiki.requests[1].body).c),[{id:'43'}]);
+assert.deepEqual(wiki.result.result.similarSongs,[{id:'43',title:'Similar song',artist:'Artist',note:null,artworkUrl:null,hasAlternateVersion:true}]);
+assert.equal(value('feature.invoke',wikiParams,[wikiBody,{code:200,songs:[{...alternateOrigin,id:43}],privileges:[{id:43,cs:true}]}],anonymous).similarSongs[0].hasAlternateVersion,undefined);
+assert.equal(value('feature.invoke',wikiParams,[wikiBody,{code:500}],anonymous).similarSongs[0].id,'43');
 // Mobile telemetry keeps protocol and HTTP in the source; the SDK only encodes bytes.
 const mobileHistoryContext={...clone(entropy),config:{...signed.config,deviceId:'snapshot-device',sDeviceId:'snapshot-safe-device',ursAppId:'history-app'},device:{osVersion:'17',model:'Fixture Model',brand:'Fixture',processName:'app.fixture',pid:123,buildId:'BUILD'}};
 const historyParameters={songId:'42',source:'list',sourceId:'10',startedAtMs:1700000000000,title:'Fixture song',artist:'Fixture artist',durationMs:180000};
@@ -651,11 +702,11 @@ const officialMessage=drive('feature.invoke',{feature:'messages',action:'officia
 const devices=featureValue('devices',{},[{code:200,data:{userDeviceList:[{deviceKey:'old-key',deviceName:'Old phone',ifLoginDevice:false},{deviceKey:'current-key',deviceName:'Current phone',ifLoginDevice:true},{}]}}]);assert.equal(devices[0].key,'current-key');assert.equal(devices[0].current,true);assert.equal(devices.length,2);
 const authorizations=featureValue('authorizations',{},[{code:200,data:{records:[{clientId:'client-1',clientName:'Music app',accessToken:'secret'},{clientName:'invalid'}],page:{cursor:'next-page',more:true}}}]);assert.equal(authorizations.cursor,'next-page');assert.equal(authorizations.records[0].name,'Music app');assert(!JSON.stringify(authorizations).includes('secret'));
 const bindings=featureValue('bindings',{userId:'7'},[{code:200,bindings:[{type:5,tokenJsonStr:'{"nickname":"Bound profile","access_token":"secret"}'}]}]);assert.equal(bindings[0].displayName,'Bound profile');assert(!JSON.stringify(bindings).includes('secret'));
-const cloudPageFixture=featureValue('cloudSongs',{offset:200},[{code:200,count:204,size:42,maxSize:99,hasMore:true,data:[{songId:1,songName:'First'},null,{}, {songId:2,songName:'Second'}]}]);assert.deepEqual(cloudPageFixture.songs.map(song=>song.id),['1','2']);assert.equal(cloudPageFixture.nextOffset,204);assert.equal(cloudPageFixture.usedSize,42);assert.equal(cloudPageFixture.hasMore,true);assert.equal(featureError('cloudSongs',{offset:200},[{code:200,data:[],hasMore:true}]),'INVALID_RESPONSE');
+const cloudPageFixture=featureValue('cloudSongs',{offset:200},[{code:200,count:204,size:42,maxSize:99,hasMore:true,data:[{songId:1,songName:'First',simpleSong:{...alternateOrigin,id:1}},null,{}, {songId:2,songName:'Second',simpleSong:alternateOrigin}]}]);assert.deepEqual(cloudPageFixture.songs.map(song=>song.id),['1','2']);assert.deepEqual(cloudPageFixture.songs.map(song=>song.hasAlternateVersion),[undefined,undefined]);assert.equal(cloudPageFixture.nextOffset,204);assert.equal(cloudPageFixture.usedSize,42);assert.equal(cloudPageFixture.hasMore,true);assert.equal(featureError('cloudSongs',{offset:200},[{code:200,data:[],hasMore:true}]),'INVALID_RESPONSE');
 const programRows=featureValue('podcastPrograms',{id:'70',offset:10},[{code:200,count:14,programs:[{id:10},null,{}, {id:11}]}]);assert.deepEqual(programRows.programs.map(program=>program.id),['10','11']);assert.equal(programRows.fetchedCount,4);assert.equal(programRows.hasMore,false);
 const subscriptionRows=featureValue('subscribedPodcasts',{},[{code:200,total:10,djRadios:[{id:1},null,{}, {id:0}]}]);assert.equal(subscriptionRows.fetchedCount,4);assert.equal(subscriptionRows.hasMore,true);assert.deepEqual(subscriptionRows.podcasts.map(podcast=>podcast.id),['1']);assert.equal(featureError('podcastPrograms',{id:'70'},[{code:200,programs:[],more:true}]),'INVALID_RESPONSE');
 for(const program of [null,{id:999,mainSong:{id:43}},{id:90},{id:90,mainSong:{id:0}}])assert.equal(featureError('podcastProgram',{id:'90'},[{code:200,program}]),'INVALID_RESPONSE');
-const recentHistory=featureValue('recentSongs',{},[{code:200,data:{list:[{playTime:1700000000,data:song(1)},{playTime:1700000000123,data:song(2)},{playTime:0,data:song(3)}]}}]);assert.deepEqual(recentHistory.map(song=>song.playedAt),[1700000000000,1700000000123,null]);
+const recentHistory=featureValue('recentSongs',{},[{code:200,data:{list:[{playTime:1700000000,data:{...alternateOrigin,id:1}},{playTime:1700000000123,data:song(2)},{playTime:0,data:song(3)}]}}]);assert.deepEqual(recentHistory.map(song=>song.playedAt),[1700000000000,1700000000123,null]);assert.equal(recentHistory[0].hasAlternateVersion,true);
 const mixedHistory=featureValue('recentSongs',{limit:2},[{code:200,data:{list:[
  null,{data:{id:0}},{data:{...song(8),name:' '}},{data:song(1),playTime:1700000000},
  {data:{...song(2),ar:[null,{id:-1,name:'Cloud artist'}],al:{id:-1,name:'Cloud album'}}},

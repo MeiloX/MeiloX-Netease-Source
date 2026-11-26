@@ -1,4 +1,17 @@
 function detailRequest(trackIds,context,state){return request('/api/v3/song/detail',{c:JSON.stringify(trackIds.map(trackId=>({id:trackId})))},context,state);}
+function searchRequest(params,context,state,legacy=false){
+ const types={track:1,album:10,artist:100,playlist:1000},type=params.type||'track';
+ if(!has(types,type))problem('UNSUPPORTED');
+ const cloud=type==='track'&&!legacy;
+ return request(cloud?'/api/cloudsearch/pc':'/api/search/get/',{s:text(params.query),type:types[type],limit:limit(params),offset:offset(params)},context,{...state,step:cloud?'trackSearch':'search'},'api',{errorResponse:cloud});
+}
+function searchPage(body,params,context,validateTrackPage=false){
+ const type=params.type||'track',data=object(body.result),fields={track:'songs',artist:'artists',album:'albums',playlist:'playlists'};
+ const rows=data[fields[type]];
+ if(validateTrackPage&&!Array.isArray(rows)&&!(rows==null&&(data.songCount===0||data.songCount==='0')))problem('INVALID_RESPONSE','invalid-search-results',Number(body.code));
+ const items=array(rows).map(value=>item(type,type==='track'?trackData(value):type==='album'?albumData(value):type==='artist'?artistData(value):playlistData(value,knownUid(context))));
+ return page(items,params,Number(data.songCount||data.artistCount||data.albumCount||data.playlistCount)||undefined,items.length===limit(params));
+}
 function playlistRequest(playlistId,context,state){const n=state.playlistMetadataLimit??integer(state.params?.metadataLimit,1,1,5000);return request('/api/v6/playlist/detail',{id:id(playlistId),n,s:0},context,{...state,playlistMetadataLimit:n});}
 function playlistTrackIds(playlist){
  const raw=playlist.trackIds;
@@ -43,7 +56,7 @@ function startCore(operation,params,context,state){
  const p=object(params),resumed=resumeCore(operation,p,context);if(resumed)return resumed;const s=state||{params:p,store:newStore(context),coreOperation:operation,segmentRequests:0};s.params=p;
  switch(operation){
   case 'links.resolve':return done(resolveLink(p),s,context);
-  case 'catalog.search':{const types={track:1,album:10,artist:100,playlist:1000};if(!has(types,p.type||'track'))problem('UNSUPPORTED');return request('/api/search/get/',{s:text(p.query),type:types[p.type||'track'],limit:limit(p),offset:offset(p)},context,{...s,step:'search'});}
+  case 'catalog.search':return searchRequest(p,context,s);
   case 'catalog.track':return detailRequest([id(p.trackId)],context,{...s,step:'track'});
   case 'catalog.tracks':{if(!Array.isArray(p.trackIds)||p.trackIds.length>1000)problem('INVALID_RESPONSE');const values=p.trackIds.map(value=>id(value));return values.length?detailRequest([...new Set(values)],context,{...s,step:'tracks',orderedIds:values}):done([],s,context);}
   case 'album.get':case 'album.tracks':return request('/api/v1/album/'+id(p.albumId),{},context,{...s,step:'album'});
@@ -136,6 +149,7 @@ function respondCore(operation,response,state,context){
  const p=state.params||{};let body,playlistPage;
  try{
   body=parseResponse(response,state,context,state.step==='confirm'&&operation==='playlist.addTracks'?[502]:[]);
+  if(state.step==='trackSearch')return done(searchPage(body,p,context,true),state,context);
   if(state.step==='libraryPlaylists'){
    playlistPage=state.scopedPlaylists?object(body.data):body;
    if(state.scopedPlaylists&&playlistPage!==body.data)problem('INVALID_RESPONSE','invalid-playlist-data',Number(body.code));
@@ -143,6 +157,7 @@ function respondCore(operation,response,state,context){
    if(playlistPage.more===true&&!playlistPage.playlist.length)problem('INVALID_RESPONSE','empty-playlist-page',Number(body.code));
   }
  }catch(error){
+  if(state.step==='trackSearch'&&error.sourceCode!=='CANCELLED')return withDiagnostic(searchRequest(p,context,state,true),error);
   if(state.step==='savedArtist'&&error.sourceCode!=='CANCELLED')return artistSavedRequest(context,state,true);
   if(state.step==='account'&&!state.accountFallback)return withDiagnostic(request('/api/nuser/account/get',{},context,{...state,accountFallback:true},'eapi'),error);
   if(state.step==='libraryPlaylists'&&['INVALID_RESPONSE','UNAVAILABLE','NOT_FOUND'].includes(error.sourceCode)){
@@ -155,9 +170,9 @@ function respondCore(operation,response,state,context){
  }
  switch(state.step){
   case 'account':{parseAccount(body,state,context);return afterAccount(state.continuation,p,context,state);}
-  case 'search':{const type=p.type||'track',data=object(body.result),fields={track:'songs',artist:'artists',album:'albums',playlist:'playlists'},items=array(data[fields[type]]).map(value=>item(type,type==='track'?trackData(value):type==='album'?albumData(value):type==='artist'?artistData(value):playlistData(value,knownUid(context))));return done(page(items,p,Number(data.songCount||data.artistCount||data.albumCount||data.playlistCount)||undefined,items.length===limit(p)),state,context);}
-  case 'track':{const song=array(body.songs).find(value=>String(value.id)===String(p.trackId));return done(song?trackData(song):null,state,context);}
-  case 'tracks':{if(!Array.isArray(body.songs))problem('INVALID_RESPONSE','invalid-song-list',Number(body.code));const requested=new Set(state.orderedIds),tracks=new Map(mapped(body.songs.filter(value=>requested.has(String(value?.id))),value=>{const track=trackData(value);if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}).map(track=>[track.trackId,track]));return done(state.orderedIds.map(value=>tracks.get(value)).filter(Boolean),state,context);}
+  case 'search':return done(searchPage(body,p,context),state,context);
+  case 'track':{const privileges=privilegeMap(body.privileges),song=array(body.songs).find(value=>String(value.id)===String(p.trackId));return done(song?trackData(song,privileges.get(String(song.id))):null,state,context);}
+  case 'tracks':{if(!Array.isArray(body.songs))problem('INVALID_RESPONSE','invalid-song-list',Number(body.code));const privileges=privilegeMap(body.privileges),requested=new Set(state.orderedIds),tracks=new Map(mapped(body.songs.filter(value=>requested.has(String(value?.id))),value=>{const track=trackData(value,privileges.get(String(value?.id)));if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}).map(track=>[track.trackId,track]));return done(state.orderedIds.map(value=>tracks.get(value)).filter(Boolean),state,context);}
   case 'album':{
    const album=object(body.album);
    if(String(album.id)!==String(p.albumId))problem('NOT_FOUND');
@@ -183,13 +198,13 @@ function respondCore(operation,response,state,context){
    const playlist=object(body.playlist);
    if(String(playlist.id)!==String(state.playlistId||p.playlistId))problem('NOT_FOUND',playlist===body.playlist?'playlist-id-mismatch':'missing-playlist-detail',Number(body.code));
    const allIds=playlistTrackIds(playlist);
-   const allowed=new Set(allIds),tracks=mapped(array(playlist.tracks).filter(value=>allowed.has(String(value?.id))),value=>{const track=trackData(value);if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}),detail={...playlistData(playlist,state.uid||knownUid(context)),trackCount:allIds.length,trackIds:allIds,tracks};
+   const privileges=privilegeMap(body.privileges),allowed=new Set(allIds),tracks=mapped(array(playlist.tracks).filter(value=>allowed.has(String(value?.id))),value=>{const track=trackData(value,privileges.get(String(value?.id)));if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}),detail={...playlistData(playlist,state.uid||knownUid(context)),trackCount:allIds.length,trackIds:allIds,tracks};
    if(operation==='playlist.get'||p.metadataOnly===true)return done(detail,state,context);
    const start=offset(p),slice=allIds.slice(start,start+limit(p)),byId=new Map(tracks.map(track=>[track.trackId,track]));
    if(slice.every(id=>byId.has(id))){const values=slice.map(id=>byId.get(id)),more=start+slice.length<allIds.length;return done({items:operation==='library.likedTracks'?values.map(value=>item('track',value)):values,hasMore:more,nextCursor:more?String(start+slice.length):null,playlistId:detail.playlistId},state,context);}
    return detailRequest(slice,context,{...state,step:'playlistTracks',orderedIds:slice,nextOffset:start+slice.length,total:allIds.length,playlistId:detail.playlistId});
   }
-  case 'playlistTracks':{const tracks=new Map(mapped(body.songs,trackData).map(track=>[track.trackId,track])),values=state.orderedIds.map(key=>tracks.get(key)).filter(Boolean),more=state.nextOffset<state.total;return done({items:operation==='library.likedTracks'?values.map(v=>item('track',v)):values,hasMore:more,nextCursor:more?String(state.nextOffset):null,playlistId:state.playlistId||p.playlistId},state,context);}
+  case 'playlistTracks':{const privileges=privilegeMap(body.privileges),tracks=new Map(mapped(body.songs,value=>trackData(value,privileges.get(String(value?.id)))).map(track=>[track.trackId,track])),values=state.orderedIds.map(key=>tracks.get(key)).filter(Boolean),more=state.nextOffset<state.total;return done({items:operation==='library.likedTracks'?values.map(v=>item('track',v)):values,hasMore:more,nextCursor:more?String(state.nextOffset):null,playlistId:state.playlistId||p.playlistId},state,context);}
   case 'savedAlbums':return done(page(mapped(body.data,v=>item('album',albumData({...v,artists:v.artists||v.artist}))),p,Number(body.count)||undefined,body.hasMore===true),state,context);
   case 'followedArtists':return done(page(mapped(body.data,v=>item('artist',artistData(v))),p,Number(body.count)||undefined,body.hasMore===true),state,context);
   case 'libraryPlaylists':{
@@ -237,7 +252,7 @@ function respondCore(operation,response,state,context){
    if(sections.length||state.homeNextCursor||state.homeFrame.page>0)return done(homePage(sections,state),state,context);
    return request('/api/personalized/playlist',{limit:limit(p),total:true,n:1000},context,{...state,step:'homeFallback'});
   }
-  case 'homeTracks':{const details=new Map(array(body.songs).map(song=>[String(song.id),trackData(song)]));const sections=state.sections.map(section=>({...section,items:section.items.map(value=>value.type==='track'?(details.has(value.track.trackId)?item('track',details.get(value.track.trackId)):null):value).filter(Boolean)})).filter(section=>section.items.length||section.cards?.length);return done(homePage(sections,state),state,context);}
+  case 'homeTracks':{const privileges=privilegeMap(body.privileges),details=new Map(array(body.songs).map(song=>[String(song.id),trackData(song,privileges.get(String(song?.id)))]));const sections=state.sections.map(section=>({...section,items:section.items.map(value=>value.type==='track'?(details.has(value.track.trackId)?item('track',details.get(value.track.trackId)):null):value).filter(Boolean)})).filter(section=>section.items.length||section.cards?.length);return done(homePage(sections,state),state,context);}
   case 'homeFallback':return done({sections:[{id:'recommend',title:'为你推荐',layout:'PLAYLISTS',items:array(body.result).slice(0,limit(p)).map(value=>item('playlist',playlistData({...value,coverImgUrl:value.picUrl},knownUid(context))))}],hasMore:false},state,context);
   default:problem('INVALID_RESPONSE');
  }

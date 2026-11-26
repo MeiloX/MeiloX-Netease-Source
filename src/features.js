@@ -3,6 +3,7 @@ const FEATURES={
  messages:['privateConversations','officialConversations','privateMessages','sendPrivateText','messageContacts','sendPrivateResource'],
  together:['parseInvitation','invitationLink','listenTogetherStatus','createListenTogetherRoom','checkListenTogetherRoom','acceptListenTogetherRoom','reportListenTogetherCommand','listenTogetherPlayback','reportListenTogetherPlaylist','sendListenTogetherHeartbeat','endListenTogetherRoom'],
  recognition:['match'],
+ playback:['alternateVersion'],
  account:['accountProfile','accountDetail','accountPlaylists','accountConnections','setArtistFollowed'],
  podcasts:['podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','setPodcastSubscribed','search'],
  discovery:['searchCategories','searchDiscovery','dailySongs','homePlayback','personalRadio','cloudShuffle','shuffleInput','shufflePolicy','privateFmModes','intelligence','topLists','playlistCategories','searchSuggestions','searchHot'],
@@ -25,6 +26,17 @@ function conversation(value){const from=contacts(value.fromUser),to=contacts(val
 function privateMessage(value){const time=integer(value.time,0,0,Number.MAX_SAFE_INTEGER);return {id:text(value.id||time),fromUser:contacts(value.fromUser),toUser:contacts(value.toUser),time,payload:messagePayload(value.msg)};}
 function room(value){if(!value||!value.roomId)problem('INVALID_RESPONSE');return {id:text(value.roomId),creatorId:text(value.creatorId),users:array(value.roomUsers).filter(user=>user.userId).map(user=>({id:text(user.userId),nickname:text(user.nickname)||'NetEase user',avatarUrl:artwork(user.avatarUrl)||null})),createTime:value.roomCreateTime||null,effectiveDurationMs:value.effectiveDurationMs||null};}
 function identifier(value,depth=0){if(depth>5)return null;if(value&&typeof value==='object')return identifier(value.id??value.value??value.songId,depth+1);const result=String(value??'');return /^[1-9][0-9]{0,18}$/.test(result)?result:null;}
+function alternateVersionTrack(body,trackId){
+ const data=object(body.data),song=object(data.rcmd),privilege=object(data.sp);
+ if(data.type!==4||String(data.originSong?.id)!==trackId)return null;
+ const candidate=typeof song.id==='string'||Number.isSafeInteger(song.id)?identifier(song.id):null;
+ if(!candidate||candidate===trackId||typeof song.name!=='string'||!song.name.trim())return null;
+ if(privilege.id!=null&&String(privilege.id)!==candidate)return null;
+ if(Number(song.st)<0||Number(privilege.st)<0||privilege.pl!=null&&Number(privilege.pl)<=0||privilege.plLevel==='none')return null;
+ const track=trackData(song,privilege);
+ delete track.hasAlternateVersion;
+ return track;
+}
 function togetherPlayback(data){const playlist=object(data.playlist),mode=text(playlist.playMode),random=/RANDOM|SHUFFLE/i.test(mode),songs=array(object(playlist[random?'randomList':'displayList']).result).map(value=>identifier(value)).filter(Boolean),command=object(data.playCommand),play=text(command.playStatus).toUpperCase(),type=text(command.commandType).toUpperCase();return {songIds:[...new Set(songs)],playMode:mode||null,command:Object.keys(command).length?{commandType:type||null,targetSongId:identifier(command.targetSongId),formerSongId:identifier(command.formerSongId),progressMs:integer(command.progress,0,0,Number.MAX_SAFE_INTEGER),isPlaying:['PLAY','PLAYING'].includes(play)?true:['PAUSE','PAUSED'].includes(play)?false:['PLAY','GOTO','NEXT','PREV'].includes(type)?true:type==='PAUSE'?false:null,clientSequence:integer(command.clientSeq,0,0,Number.MAX_SAFE_INTEGER),serverSequence:integer(command.serverSeq,0,0,Number.MAX_SAFE_INTEGER)}:null};}
 const READ_FALLBACK=new Set(['privateConversations','privateMessages','messageContacts','listenTogetherStatus','accountDetail','accountPlaylists','accountConnections','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','cloudSongs','userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs']);
 function featureRequest(path,fields,context,state,mode='weapi',step='feature'){return request(path,fields,context,{...state,step,mode,wirePath:path,wireFields:fields},mode);}
@@ -63,6 +75,7 @@ function startFeature(params,context,state){
  if(action==='uploadCloudSong'){accountRequired(context,s.store);return p.file?cloudUploadStart(context,s,p.file):hostEffect(context,s,'files.pick',{mimeTypes:['audio/*'],multiple:false},'cloudPicked');}
  if(['pcQrLogin','preparePcQrLoginSecurity','markPcQrScanned','authorizePcQrLogin','cancelPcQrLogin'].includes(action)){accountRequired(context,s.store);if(String(s.store.sessionType||context.config?.sessionType).toLowerCase()!=='mobile')problem('UNSUPPORTED');if(action==='pcQrLogin')return hostEffect(context,s,'qr.scan',{},'qrScanned');return hostEffect(context,s,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'qrSecurity');}
  if(f.feature==='web'&&action==='openPage')return openOfficialPage(context,s);
+ if(action==='alternateVersion')return featureRequest('/api/song/copyright/rcmd',{songid:id(p.trackId)},context,s,'api');
  if(action==='parsePcQr')return done(parsePcQr(p.value),s,context);
  if(action==='searchCategories')return done(searchCategories(),s,context);
  if(action==='exportSession'){accountRequired(context,s.store);return done({label:'MUSIC_U',value:authKey(context,s.store)},s,context);}
@@ -159,6 +172,15 @@ function startFeature(params,context,state){
 }
 function respondFeature(response,state,context){
  const f=state.params,p=f.parameters,action=f.action;
+ if(state.step==='songWikiTrackDetails'){
+  let body;
+  try{body=parseResponse(response,state,context);}
+  catch(error){if(error.sourceCode==='CANCELLED')throw error;return done(state.wiki,state,context);}
+  const privileges=privilegeMap(body.privileges);
+  const marked=new Set(array(body.songs).filter(song=>hasAlternate(song,privileges.get(String(song?.id)))).map(song=>String(song.id)));
+  const similarSongs=state.wiki.similarSongs.map(song=>marked.has(song.id)?{...song,hasAlternateVersion:true}:song);
+  return done(publicIdentities({...state.wiki,similarSongs}),state,context);
+ }
  if(action==='shufflePolicy')return respondShufflePolicy(response,state,context);
  if(action==='cloudShuffle'&&state.step==='feature')return respondCloudShuffle(response,state,context);
  if(state.step==='shuffleInputDetail'){
@@ -196,11 +218,12 @@ function respondFeature(response,state,context){
  }
  if(state.step==='homeIntelligence'){const body=parseResponse(response,state,context);return done({tracks:[...(state.seed?[state.seed]:[]),...mapped(body.data,value=>trackData(value.songInfo||value.song||value))],mediaType:'music'},state,context);}
  if(state.step==='featureBindingsAccount'){const body=parseResponse(response,state,context);const profile=parseAccount(body,state,context);return featureRequest('/api/user/bindings/'+profile.userId,{},context,{...state,step:'feature'},'eapi');}
- let body;try{body=parseResponse(response,state,context,action==='qrStatus'?[800,801,802,803]:action==='removeDevice'?[401]:[]);}catch(error){if(action==='accountProfile'&&!state.accountFallback)return featureRequest('/api/nuser/account/get',{},context,{...state,accountFallback:true},'eapi');if(state.mode==='weapi'&&!state.retriedEapi&&READ_FALLBACK.has(action))return request(state.wirePath,state.wireFields,context,{...state,mode:'eapi',retriedEapi:true},'eapi');throw error;}if(action==='removeDevice'&&Number(body.code)===401)problem('VERIFICATION_REQUIRED');if(WRITE_ACTIONS.has(action)&&Number(body.code)!==200)problem('INVALID_RESPONSE');let value;
+ let body;try{body=parseResponse(response,state,context,action==='qrStatus'?[800,801,802,803]:action==='removeDevice'?[401]:action==='alternateVersion'?[404]:[]);}catch(error){if(action==='accountProfile'&&!state.accountFallback)return featureRequest('/api/nuser/account/get',{},context,{...state,accountFallback:true},'eapi');if(state.mode==='weapi'&&!state.retriedEapi&&READ_FALLBACK.has(action))return request(state.wirePath,state.wireFields,context,{...state,mode:'eapi',retriedEapi:true},'eapi');throw error;}if(action==='removeDevice'&&Number(body.code)===401)problem('VERIFICATION_REQUIRED');if(WRITE_ACTIONS.has(action)&&Number(body.code)!==200)problem('INVALID_RESPONSE');let value;
  if(state.step==='podcastHomeFeatured')return featureRequest('/api/djradio/personalize/rcmd',{limit:12},context,{...state,featured:mapped(body.djRadios,podcastData)},'weapi','podcastHomePersonalized');
  if(state.step==='podcastHomePersonalized')return done({categories:state.categories,featured:state.featured,personalized:mapped(body.data,podcastData)},state,context);
  if(state.step==='podcastDetailPrograms'){const programs=programPage(body,p);return done({podcast:state.podcast,programs:programs.programs,hasMore:programs.hasMore,totalCount:programs.totalCount,nextOffset:integer(p.offset)+programs.fetchedCount},state,context);}
  switch(action){
+  case 'alternateVersion':value=Number(body.code)===200?alternateVersionTrack(body,String(p.trackId)):null;break;
   case 'privateConversations':value=array(body.msgs).map(conversation);break;
   case 'officialConversations':{const data=object(body.data),records=parseJson(data.records,[]);if(!Array.isArray(records))problem('INVALID_RESPONSE');const conversations=records.map(record=>{const raw=object(object(record.userInfoVO).userInfoDetailList?.[0]),last=object(record.lastMsg);let contact=contacts(raw);if(!contact)return null;if(last.noticeAccountFlag&&last.noticeAccount)contact={...contact,nickname:text(last.noticeAccount.name)||contact.nickname,avatarUrl:artwork(last.noticeAccount.avatarUrl)||contact.avatarUrl,remarkName:null};return {id:contact.id,fromUser:contact,toUser:null,lastMessageTime:integer(last.time,0,0,Number.MAX_SAFE_INTEGER),summary:text(last.briefText,20000),unreadCount:integer(record.msgCountVO?.unreadCount),isOfficialGroup:false};}).filter(Boolean);value={conversations,hasMore:data.more===true&&records.length>0,nextTime:records.at(-1)?.lastMsg?.time||-1};break;}
   case 'privateMessages':value=array(body.msgs).map(privateMessage).sort((a,b)=>a.time-b.time);break;
@@ -210,7 +233,11 @@ function respondFeature(response,state,context){
   case 'checkListenTogetherRoom':value={first:body.data?.joinable===true,second:text(body.data?.joinable?body.data?.status:body.data?.copywriting||body.data?.status)||null};break;
   case 'listenTogetherPlayback':value=togetherPlayback(object(body.data));break;
   case 'sendListenTogetherHeartbeat':value=body.data?.timeSpan==null?null:integer(body.data.timeSpan);break;
-  case 'match':value=array(body.data?.result).filter(v=>v.song?.id).map(v=>{const song=trackData(v.song);return {id:song.trackId,name:song.title,artists:song.artists.map(a=>a.name),album:song.album.title,coverUrl:song.artworkUrl||null,durationMs:song.durationMs,startTimeMs:v.startTime==null?null:integer(v.startTime,0,0,Number.MAX_SAFE_INTEGER)};});break;
+  case 'match':value=array(body.data?.result).filter(v=>v.song?.id).map(v=>{
+   const song=trackData(v.song);
+   return {id:song.trackId,name:song.title,artists:song.artists.map(a=>a.name),album:song.album.title,coverUrl:song.artworkUrl||null,durationMs:song.durationMs,startTimeMs:v.startTime==null?null:integer(v.startTime,0,0,Number.MAX_SAFE_INTEGER),
+    ...(song.hasAlternateVersion?{hasAlternateVersion:true}:{})};
+  });break;
   case 'accountProfile':{parseAccount(body,state,context);value=profileData(body.profile||body.data?.profile);break;}
   case 'accountDetail':value={profile:profileData(body.profile),level:integer(body.level),listenSongs:body.listenSongs==null?null:integer(body.listenSongs),createDays:body.createDays==null?null:integer(body.createDays)};break;
   case 'accountPlaylists':{const rows=requiredList(body.playlist),nextOffset=integer(p.offset)+rows.length;value={playlists:mapped(rows,accountPlaylistData),hasMore:rows.length>0&&(body.more??rows.length>=Math.min(100,integer(p.limit,100,1,2000))),nextOffset};break;}
@@ -243,7 +270,14 @@ function respondFeature(response,state,context){
   case 'listeningStatsSummary':value={totalSeconds:requiredNumber(statsData(body).totalDuration)};break;
   case 'listeningStatsReport':value=statsReport(body,p);break;
   case 'listeningStatsYears':value=statsYears(body);break;
-  case 'songWiki':value=songWikiData(body);break;
+  case 'songWiki':{
+   value=songWikiData(body);
+   const trackIds=[...new Set(value.similarSongs.map(song=>song.id))].slice(0,100);
+   if(!trackIds.length)break;
+   const lookup=detailRequest(trackIds,context,{...state,step:'songWikiTrackDetails',wiki:value});
+   lookup.request.errorResponse=true;
+   return lookup;
+  }
   case 'phoneBinding':value={first:body.data?.bind===true,second:text(body.data?.number)||null};break;
   case 'protection':value=body.data===true;break;
   case 'devices':value=array(body.data?.userDeviceList).filter(v=>v.deviceKey).map(v=>({key:text(v.deviceKey),name:text(v.deviceName),region:text(v.loginPlace||v.region),lastActiveTime:integer(v.lastActiveTime,0,0,Number.MAX_SAFE_INTEGER),current:v.ifLoginDevice===true,os:text(v.os)})).sort((a,b)=>Number(b.current)-Number(a.current));break;

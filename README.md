@@ -82,6 +82,8 @@ Most advanced results preserve the former shared UI DTO fields. Account playlist
 
 `playback.qualities` returns a quality-name array from one song-detail candidate query. The host validates candidate levels through `playback.resolve` and reuses the resulting resources. `playback.resolve` can return `{nextCursor}` to continue its remaining quality ladder. The host must finish the bounded same-source ladder before trying another source. Trial URLs are rejected; returned audio resources never contain the account Cookie.
 
+NetEase track data includes `hasAlternateVersion: true` when the catalog advertises another version. `playback/alternateVersion` accepts `{trackId}` and returns the recommended track from NetEase's copyright recommendation service or `null`. The recommended track has its own ID and follows the regular playback resolution contract.
+
 The history SDK is a pure NCBL byte encoder: `{meta, recordBase64}` becomes `{bodyBase64}`. This source owns immutable playback-session snapshots, event fields, multipart framing, clientlog upload URL, and request headers. Mobile NCBL and weblog are attempted independently; cancellation still stops both. The host supplies bounded binary request decoding and explicit network-error responses for this optional telemetry chain. No SDK performs a hidden catalog, account, or telemetry HTTP request.
 
 ## Offline checks

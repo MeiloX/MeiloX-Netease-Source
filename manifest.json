@@ -3,7 +3,7 @@
   "providerId": "netease",
   "name": "网易云音乐",
   "author": "MeiloX contributors",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "apiVersion": 2,
   "entry": "index.js",
   "concurrentReadOperations": [
@@ -46,6 +46,9 @@
     ],
     "recognition": [
       "match"
+    ],
+    "playback": [
+      "alternateVersion"
     ],
     "account": [
       "accountProfile",
@@ -281,6 +284,9 @@
     ],
     "recognition": [
       "match"
+    ],
+    "playback": [
+      "alternateVersion"
     ],
     "account": [
       "accountProfile",
