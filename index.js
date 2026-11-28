@@ -43,26 +43,59 @@ function responseHeader(response,name){const value=Object.entries(object(respons
 function freshCookie(response,name){let result=null;for(const line of array(response.setCookies)){if(typeof line!=='string'||/[\r\n]/.test(line))continue;const pair=line.split(';',1)[0],at=pair.indexOf('=');if(at>0&&pair.slice(0,at).trim().toLowerCase()===name.toLowerCase()){const value=pair.slice(at+1);result=value&&!/max-age=0\b/i.test(line)?value:null;}}return result;}
 function commitMobileCookies(response,state,context){const musicU=freshCookie(response,'MUSIC_U'),csrf=freshCookie(response,'__csrf')||state.loginCsrf,musicA=freshCookie(response,'MUSIC_A');if(!musicU||!csrf)problem('AUTH_REQUIRED');const cookies=new Map();for(const part of cookie(context,state.store).split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0&&!['MUSIC_U','MUSIC_A','__csrf'].includes(pair.slice(0,at)))cookies.set(pair.slice(0,at),pair.slice(at+1));}cookies.set('MUSIC_U',musicU);if(musicA)cookies.set('MUSIC_A',musicA);cookies.set('__csrf',csrf);state.store.cookie=[...cookies].map(([key,value])=>key+'='+value).join('; ');state.store.csrf=csrf;state.store.musicA=musicA||'';state.store.refreshToken=responseHeader(response,'x-refresh-token');}
 /** Pending executions are independent; only expired plans may be reclaimed. */
-function persistPlan(prefix,context,state,extra={}){
- const store=state.store,now=Date.now(),readOnly=context.readOnlyStorage===true;
- const sequence=readOnly?0:integer(store.pendingSequence,0,0,Number.MAX_SAFE_INTEGER),nonce=secureHex(context,3)+'_'+sequence,copy={...state,...extra,nonce,expiresAt:now+300000};delete copy.store;
- if(readOnly)return {nonce,inline:copy};
+function persistPlan(prefix,context,state,extra={},inline=context.readOnlyStorage===true){
+ const store=state.store,now=Date.now();
+ const sequence=inline?0:integer(store.pendingSequence,0,0,Number.MAX_SAFE_INTEGER),nonce=secureHex(context,3)+'_'+sequence,copy={...state,...extra,nonce,expiresAt:now+300000};delete copy.store;
+ if(inline)return {nonce,inline:copy};
  for(const [key,value]of Object.entries(store)){if(!key.startsWith('pending:'))continue;let plan;try{plan=parseJSON(value);}catch(_){continue;}if(typeof plan.expiresAt==='number'&&plan.expiresAt<=now)delete store[key];}
  const key=prefix+nonce,serialized=JSON.stringify(copy);if(Object.keys(store).filter(key=>key.startsWith('pending:')).length>=16||utf8Bytes(JSON.stringify({...store,[key]:serialized})).length>60000)problem('UNAVAILABLE');if(has(store,key))problem('UNAVAILABLE');store.pendingSequence=String(sequence===Number.MAX_SAFE_INTEGER?0:sequence+1);store[key]=serialized;return {key,nonce};
 }
-function pendingKey(continuation,prefix){const key=continuation?.state?.key,nonce=continuation?.state?.nonce;if(typeof key!=='string'||typeof nonce!=='string'||!/^[a-f0-9]{32}_[0-9]{1,16}$/.test(nonce)||key!==prefix+nonce)problem('INVALID_RESPONSE');return key;}
+function pendingPlanKey(prefix,nonce){
+ return typeof nonce==='string'&&/^[a-f0-9]{32}_[0-9]{1,16}$/.test(nonce)?prefix+nonce:null;
+}
+function pendingKey(continuation,prefix){
+ const key=pendingPlanKey(prefix,continuation?.state?.nonce);
+ if(!key||key!==continuation?.state?.key)problem('INVALID_RESPONSE');
+ return key;
+}
+function failedFeaturePlanStorage(context,params,nonce,expectedKey){
+ if(context.readOnlyStorage===true||!params)return null;
+ const key=pendingPlanKey(planKey(params.feature,params.action),nonce);
+ if(!key||(expectedKey!==undefined&&key!==expectedKey))return null;
+ const saved=parseJson(context.storage?.[key],null);
+ if(!saved||saved.nonce!==nonce||saved.params?.feature!==params.feature||saved.params?.action!==params.action)return null;
+ // Only remove the consumed plan. A failed operation may have staged unrelated storage changes.
+ const storage=newStore(context);
+ delete storage[key];
+ return storage;
+}
 /** Immutable reads keep continuations in their host-owned invocation instead of durable storage. */
-function continuationState(context,continuation,prefix){
- if(context.readOnlyStorage===true){const frame=object(continuation.state),state=object(frame.inline);if(!frame.inline||typeof frame.nonce!=='string'||!/^[a-f0-9]{32}_[0-9]{1,16}$/.test(frame.nonce)||state.nonce!==frame.nonce||has(state,'store')||!Number.isSafeInteger(state.expiresAt))problem('INVALID_RESPONSE');return {...state,store:newStore(context)};}
+function continuationState(context,continuation,prefix,inline=context.readOnlyStorage===true){
+ if(inline){const frame=object(continuation.state),state=object(frame.inline);if(!frame.inline||has(frame,'key')||!pendingPlanKey(prefix,frame.nonce)||state.nonce!==frame.nonce||has(state,'store')||!Number.isSafeInteger(state.expiresAt))problem('INVALID_RESPONSE');return {...state,store:newStore(context)};}
  const key=pendingKey(continuation,prefix);let state;try{state=parseJSON(String(context.storage?.[key]||''));}catch(_){problem('INVALID_RESPONSE');}state.store=newStore(context);delete state.store[key];return state;
 }
 function done(result,state,context){if(context.readOnlyStorage===true)return {result};const store=state&&state.store?state.store:newStore(context);return {result,storage:store};}
-const DESKTOP_PROFILE={os:'pc',osver:'Microsoft-Windows-10-Professional-build-22631-64bit',appver:'3.0.18.203152',channel:'netease',versioncode:'6006066',mobilename:'Mi+A3',buildver:'1768990079',resolution:'2268x1080',ua:'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152'};
+const MOBILE_PROFILE={
+ os:'android',
+ appver:'9.6.36',
+ versioncode:'9006036',
+ buildver:'261125145047',
+ channel:'netease',
+ packageType:'release'
+};
+const DESKTOP_PROFILE={os:'pc',osver:'Microsoft-Windows-10-Professional-build-22631-64bit',appver:'3.0.18.203152',channel:'netease',versioncode:'6006066',mobilename:'Mi+A3',buildver:'1768990079',packageType:'release',resolution:'2268x1080',ua:'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152'};
 const DESKTOP_URS_APPID='F2219AE9D7828A7D73E2006D000C61031D196A37DB497E3885B8298504867886B6F0E44087D61EFC06BE92279CD6EEC6';
 const DESKTOP_NMDI='Q1NKTQkBDAAMIEF4coQMHcb6TLA7AAAAciOiJ%2F%2FOO4VQ7m%2FLvLJ1pD9CIsJP5mfzI4SusB%2BaNScGLpThEYBcPxGzj0pL5hLdZ7LqB2UVULdYgc0%3D';
 const DESKTOP_CSRF='40ab38f0a305fc4c7ff68e636bcf34aa';
 const LEGACY_CHECK_TOKEN='9ca17ae2e6ffcda170e2e6ee8af14fbabdb988f225b3868eb2c15a879b9a83d274a790ac8ff54a97b889d5d42af0feaec3b92af58cff99c470a7eafd88f75e839a9ea7c14e909da883e83fb692a3abdb6b92adee9e';
-function mobileProfile(context){const device=object(context.device),osver=text(device.osVersion||'Android',1000),model=text(device.model||'Android',1000),buildId=text(device.buildId||'',1000);return {os:'android',osver,appver:'9.5.70',channel:'xiaomi',versioncode:'9005070',mobilename:model.replace(/ /g,'+'),buildver:'260818213343',resolution:text(device.resolution||'2268x1080',100),ua:'NeteaseMusic/9.5.70.260818213343(9005070);Dalvik/2.1.0 (Linux; U; Android '+osver+'; '+model+' Build/'+buildId+')'};}
+function mobileUserAgent(osVersion,model,buildId){
+ const {appver,buildver,versioncode}=MOBILE_PROFILE;
+ return `NeteaseMusic/${appver}.${buildver}(${versioncode});Dalvik/2.1.0 (Linux; U; Android ${osVersion}; ${model} Build/${buildId})`;
+}
+function mobileProfile(context){
+ const device=object(context.device),osver=text(device.osVersion||'Android',1000),model=text(device.model||'Android',1000),buildId=text(device.buildId||'',1000);
+ return {...MOBILE_PROFILE,osver,mobilename:model.replace(/ /g,'+'),resolution:text(device.resolution||'2268x1080',100),ua:mobileUserAgent(osver,model,buildId)};
+}
 function wireIdentity(context,store){
  let value;try{value=JSON.parse(store.wireIdentity||'null');}catch(_){}
  if(!value||typeof value.nuid!=='string'){
@@ -84,7 +117,7 @@ function wireRequest(path,body,context,store,mode,extra){
  const signingPath=path.split('?',1)[0].replace(/^\/(?:weapi|eapi)\//,'/api/'),android=mode==='eapi'&&(mobile||hint['X-Netease-Eapi-Profile']==='android'||['/login/qrcode/server/login','/login/cellphone','/middle/device-info/get','/bsr/sk/get'].some(suffix=>signingPath.endsWith(suffix))),history=mode==='eapi'&&hint['X-Netease-Eapi-Profile']==='playback-history',profile=mode==='eapi'&&!android?DESKTOP_PROFILE:mobileProfile(context);
  const deviceId=text(fields.deviceId||context.device?.installationId||('source-'+identity.nuid),8192),sDeviceId=text(fields.sDeviceId,8192),musicU=withoutAccount?'':token(sourceCookie,'MUSIC_U'),musicA=withoutAccount||!mobile?'':token(sourceCookie,'MUSIC_A')||text(fields.musicA,16000),csrf=android?(withoutAccount||!mobile?identity.csrf:token(sourceCookie,'__csrf')||text(fields.csrf)||identity.csrf):DESKTOP_CSRF,requiresCheck=hint['X-Netease-Check-Token']==='true'||has(body,'checkToken'),antiCheat=text(hint['X-Netease-Anti-Cheat-Token']||body.checkToken||LEGACY_CHECK_TOKEN,16000),requestId=Date.now()+'_'+String(parseInt(secureHex(context,5).slice(0,4),16)%1000).padStart(4,'0');
  const header={osver:profile.osver,deviceId,os:hint['X-Netease-Cookie-OS']||profile.os,appver:profile.appver,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,__csrf:csrf,channel:profile.channel,requestId,...(musicU?{MUSIC_U:musicU}:{}),...(musicA?{MUSIC_A:musicA}:{})};
- const cookies={};for(const part of sourceCookie.split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0)cookies[pair.slice(0,at)]=pair.slice(at+1);}Object.assign(cookies,{os:header.os,appver:profile.appver,osver:profile.osver,channel:profile.channel,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,deviceId,...(sDeviceId?{sDeviceId}:{}),brand:text(context.device?.brand||'Android'),packageType:'release',ntes_kaola_ad:'1',_ntes_nuid:identity.nuid,WNMCID:identity.wnmcid,WEVNSM:'1.0.0',__csrf:csrf});
+ const cookies={};for(const part of sourceCookie.split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0)cookies[pair.slice(0,at)]=pair.slice(at+1);}Object.assign(cookies,{os:header.os,appver:profile.appver,osver:profile.osver,channel:profile.channel,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,deviceId,...(sDeviceId?{sDeviceId}:{}),brand:text(context.device?.brand||'Android'),packageType:profile.packageType,ntes_kaola_ad:'1',_ntes_nuid:identity.nuid,WNMCID:identity.wnmcid,WEVNSM:'1.0.0',__csrf:csrf});
  if(android){const ursAppId=hint['X-Netease-URS-App-Id']||fields.ursAppId;if(ursAppId)cookies.URS_APPID=String(ursAppId);cookies.EVNSM='1.0.0';for(const key of ['NMCID','NMDI','NMTID'])if(hint['X-Netease-'+key])cookies[key]=hint['X-Netease-'+key];}else Object.assign(cookies,{URS_APPID:DESKTOP_URS_APPID,NMDI:DESKTOP_NMDI,NMTID:identity.nmtid});
  if(musicU)cookies.MUSIC_U=musicU;else delete cookies.MUSIC_U;if(musicA)cookies.MUSIC_A=musicA;else delete cookies.MUSIC_A;
  const eapiHeader={...header,...(requiresCheck&&!android?{'X-antiCheatToken':antiCheat}:{})},headerCookie=mode==='eapi'&&((history||signingPath.endsWith('/feedback/weblog'))?!android:['/api/playlist/subscribe','/api/playlist/unsubscribe'].includes(signingPath));
@@ -113,14 +146,20 @@ function parseJSON(serialized){
  if(!chunks.length)return JSON.parse(serialized);
  chunks.push(serialized.slice(copied));return JSON.parse(chunks.join(''));
 }
-function parseResponse(response,state,context,allow=[]){
- mergeCookies(state.store,response,context);
+function parseResponseEnvelope(response){
  if(integer(response.status,0,0,599)<200||integer(response.status,0,0,599)>=300)problem(response.status===401||response.status===403?'AUTH_EXPIRED':'NETWORK');
  let body;try{body=typeof response.body==='string'?parseJSON(response.body):response.body;}catch(_){problem('INVALID_RESPONSE','invalid-json');}
  if(!body||typeof body!=='object'||Array.isArray(body))problem('INVALID_RESPONSE','invalid-envelope');
  if(body.code==null||!Number.isInteger(Number(body.code)))problem('INVALID_RESPONSE',body.code==null?'missing-api-code':'invalid-api-code');
- const code=Number(body.code);
+ return body;
+}
+function requireResponseCode(code,allow){
  if((code<200||code>=300)&&!allow.includes(code))problem(code===301||code===401||code===403?'AUTH_EXPIRED':code===404?'NOT_FOUND':'UNAVAILABLE','api-error',code);
+}
+function parseResponse(response,state,context,allow=[]){
+ mergeCookies(state.store,response,context);
+ const body=parseResponseEnvelope(response);
+ requireResponseCode(Number(body.code),allow);
  return body;
 }
 function page(items,params,total,more){const start=offset(params),size=limit(params);const values=items.slice(0,size);const next=start+values.length;const hasMore=!!more&&values.length>0||Number.isFinite(total)&&next<total&&values.length>0;return {items:values,hasMore,nextCursor:hasMore?String(next):null};}
@@ -458,7 +497,6 @@ function songWikiData(body){if(body.data!=null&&(typeof body.data!=='object'||Ar
  return result;
 }
 
-const MOBILE_PROFILE={appVersion:'9.5.70',versionCode:'9005070',buildVersion:'260818213343',channel:'xiaomi',packageType:'release'};
 const NCBL_ENDPOINT='https://clientlogsf.music.163.com/api/clientlog/encrypt/upload?multiupload=true';
 function base64Bytes(bytes){const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';let result='';for(let i=0;i<bytes.length;i+=3){const n=(bytes[i]<<16)|((bytes[i+1]||0)<<8)|(bytes[i+2]||0);result+=alphabet[n>>>18&63]+alphabet[n>>>12&63]+(i+1<bytes.length?alphabet[n>>>6&63]:'=')+(i+2<bytes.length?alphabet[n&63]:'=');}return result;}
 function decodeBase64(value){if(typeof value!=='string'||value.length>270000||value.length%4||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))problem('INVALID_RESPONSE');const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',bytes=[];let bits=0,buffer=0;for(const c of value){if(c==='=')break;buffer=(buffer<<6)|alphabet.indexOf(c);bits+=6;if(bits>=8){bits-=8;bytes.push(buffer>>>bits&255);}}return bytes;}
@@ -467,9 +505,41 @@ function historySessions(state){return parseJson(state.store.ncblSessions,[]).fi
 function historySessionKey(p){return id(p.songId)+':'+integer(p.startedAtMs,0,1,Number.MAX_SAFE_INTEGER);}
 function snapshotHistory(context,state){const p=state.params.parameters,identity=historySource(p),device=object(context.device),fields={...object(context.config),...state.store},musicU=token(cookie(context,state.store),'MUSIC_U');if(String(fields.sessionType).toLowerCase()!=='mobile'||!fields.deviceId||!fields.ursAppId||!musicU)return null;const random=secureHex(context,4),sessionId=random.slice(0,8)+'-'+random.slice(8,12)+'-4'+random.slice(13,16)+'-'+((parseInt(random[16],16)&3)|8).toString(16)+random.slice(17,20)+'-'+random.slice(20);return {...identity,key:historySessionKey(p),musicU,ursAppId:text(fields.ursAppId,1000),musicA:token(cookie(context,state.store),'MUSIC_A')||text(fields.musicA,16000),csrf:token(cookie(context,state.store),'__csrf')||text(fields.csrf,1000),device:{deviceId:text(fields.deviceId,8192),sDeviceId:text(fields.sDeviceId,8192),osVersion:text(device.osVersion,1000),model:text(device.model,1000),brand:text(device.brand,1000),processName:text(device.processName,1000),pid:integer(device.pid),buildId:text(device.buildId,1000)},name:text(p.title,1000),artist:text(p.artist,1000),durationMs:integer(p.durationMs,0,0,Number.MAX_SAFE_INTEGER),startedAtMs:integer(p.startedAtMs,0,1,Number.MAX_SAFE_INTEGER),sessionId};}
 function ncblRecord(snapshot,state){const p=state.params.parameters,start=state.params.action==='recordPlaybackStart',action=start?'_plv':'_pld',time=start?0:Math.floor(integer(p.playedDurationMs,p.timeSeconds?integer(p.timeSeconds)*1000:0,0,Number.MAX_SAFE_INTEGER)/1000),at=integer(start?p.startedAtMs:p.endedAtMs,Date.now(),0,Number.MAX_SAFE_INTEGER),fields={id:snapshot.songId,type:'song',source:snapshot.source,sourceId:snapshot.sourceId,startlogtime:Math.floor(snapshot.startedAtMs/1000),logtime:at,time,realtime:time,_sessid:snapshot.sessionId,_eventcode:action,_log_thoroughfare:'ua',abtest:'',buildType:MOBILE_PROFILE.packageType,currentProcessName:snapshot.device.processName,lca:1,pid:snapshot.device.pid};if(snapshot.name)fields.songName=snapshot.name;if(snapshot.artist)fields.artistName=snapshot.artist;if(snapshot.durationMs>0)fields.resource_time=Math.floor(snapshot.durationMs/1000);if(!start)fields.end=text(p.endReason||'playend',100);const serialized=JSON.stringify(fields).replace('"id":'+JSON.stringify(snapshot.songId),'"id":'+snapshot.songId);return Math.floor(at/1000)+'\u0001'+action+'\u0001'+serialized;}
-function beginHistory(context,state){const p=state.params.parameters,key=historySessionKey(p),sessions=historySessions(state),start=state.params.action==='recordPlaybackStart';let snapshot=start?snapshotHistory(context,state):sessions.find(value=>value.key===key);if(snapshot&&snapshot.musicU!==token(cookie(context,state.store),'MUSIC_U'))problem('CANCELLED');state.store.ncblSessions=JSON.stringify((start&&snapshot?sessions.filter(value=>value.key!==key).concat(snapshot):sessions.filter(value=>value.key!==key)).slice(-2));state.historyKey=key;state.historyNcbl={fileAccepted:false,skipped:!snapshot};if(!snapshot)return historyWeblog(context,state);state.historySnapshotKey=key;if(!start)state.store.ncblEnding=JSON.stringify(snapshot);const meta={MUSIC_U:snapshot.musicU,URS_APPID:snapshot.ursAppId,appver:MOBILE_PROFILE.appVersion,buildver:MOBILE_PROFILE.buildVersion};return hostEffect(context,state,'sdk.call',{name:'netease.history',arguments:{meta,recordBase64:base64Bytes(utf8Bytes(ncblRecord(snapshot,state)))}},'historyEncoded');}
+function beginHistory(context,state){const p=state.params.parameters,key=historySessionKey(p),sessions=historySessions(state),start=state.params.action==='recordPlaybackStart';let snapshot=start?snapshotHistory(context,state):sessions.find(value=>value.key===key);if(snapshot&&snapshot.musicU!==token(cookie(context,state.store),'MUSIC_U'))problem('CANCELLED');state.store.ncblSessions=JSON.stringify((start&&snapshot?sessions.filter(value=>value.key!==key).concat(snapshot):sessions.filter(value=>value.key!==key)).slice(-2));state.historyKey=key;state.historyNcbl={fileAccepted:false,skipped:!snapshot};if(!snapshot)return historyWeblog(context,state);state.historySnapshotKey=key;if(!start)state.store.ncblEnding=JSON.stringify(snapshot);const meta={MUSIC_U:snapshot.musicU,URS_APPID:snapshot.ursAppId,appver:MOBILE_PROFILE.appver,buildver:MOBILE_PROFILE.buildver};return hostEffect(context,state,'sdk.call',{name:'netease.history',arguments:{meta,recordBase64:base64Bytes(utf8Bytes(ncblRecord(snapshot,state)))}},'historyEncoded');}
 function historySnapshot(state){const snapshots=historySessions(state),ending=parseJson(state.store.ncblEnding,null);return snapshots.find(value=>value.key===state.historySnapshotKey)||(ending?.key===state.historySnapshotKey?ending:null);}
-function historyEncoded(context,state,result){const snapshot=historySnapshot(state);if(!snapshot||typeof result?.bodyBase64!=='string'){state.historyNcbl={fileAccepted:false};return historyWeblog(context,state);}const encoded=decodeBase64(result.bodyBase64);if(encoded.length>196608)problem('INVALID_RESPONSE');const random=secureHex(context,5),sequence=integer(state.store.ncblFileSequence,0,0,Number.MAX_SAFE_INTEGER);state.store.ncblFileSequence=String(sequence+1);const fileName='flush_ua_'+(10000+parseInt(random.slice(0,6),16)%90000)+'_'+sequence+'_'+(1+parseInt(random.slice(6,14),16)),boundary='MeiloXNCBL_'+secureHex(context,6),head=utf8Bytes('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="'+fileName+'"\r\nContent-Type: multipart/form-data\r\n\r\n'),tail=utf8Bytes('\r\n--'+boundary+'--\r\n'),device=snapshot.device;let cookieHeader='MUSIC_U='+snapshot.musicU;if(snapshot.musicA)cookieHeader+='; MUSIC_A='+snapshot.musicA;if(snapshot.csrf)cookieHeader+='; __csrf='+snapshot.csrf;cookieHeader+='; URS_APPID='+snapshot.ursAppId+'; deviceId='+device.deviceId;if(device.sDeviceId)cookieHeader+='; sDeviceId='+device.sDeviceId;cookieHeader+='; os=android; osver='+device.osVersion+'; appver='+MOBILE_PROFILE.appVersion+'; versioncode='+MOBILE_PROFILE.versionCode+'; buildver='+MOBILE_PROFILE.buildVersion+'; channel='+MOBILE_PROFILE.channel+'; mobilename='+device.model.replace(/ /g,'+')+'; brand='+device.brand+'; packageType='+MOBILE_PROFILE.packageType;const headers={'Content-Type':'multipart/form-data; boundary='+boundary,'X-Music-U':snapshot.musicU,'X-DeviceId':device.deviceId,'X-Os':'android','X-Osver':device.osVersion,'X-Appver':MOBILE_PROFILE.appVersion,'X-Buildver':MOBILE_PROFILE.buildVersion,'User-Agent':'NeteaseMusic/'+MOBILE_PROFILE.appVersion+'.'+MOBILE_PROFILE.buildVersion+'('+MOBILE_PROFILE.versionCode+');Dalvik/2.1.0 (Linux; U; Android '+device.osVersion+'; '+device.model+' Build/'+device.buildId+')',Cookie:cookieHeader,Accept:'application/json'};if(device.sDeviceId)headers['X-SDeviceId']=device.sDeviceId;return {request:{url:NCBL_ENDPOINT,method:'POST',headers,body:base64Bytes(head.concat(encoded,tail)),bodyEncoding:'base64',responseEncoding:'utf8',errorResponse:true},state:{...state,step:'historyNcbl',historyFileName:fileName}};}
+function historyEncoded(context,state,result){
+ const snapshot=historySnapshot(state);
+ if(!snapshot||typeof result?.bodyBase64!=='string'){state.historyNcbl={fileAccepted:false};return historyWeblog(context,state);}
+ const encoded=decodeBase64(result.bodyBase64);
+ if(encoded.length>196608)problem('INVALID_RESPONSE');
+ const random=secureHex(context,5),sequence=integer(state.store.ncblFileSequence,0,0,Number.MAX_SAFE_INTEGER);
+ state.store.ncblFileSequence=String(sequence+1);
+ const fileName='flush_ua_'+(10000+parseInt(random.slice(0,6),16)%90000)+'_'+sequence+'_'+(1+parseInt(random.slice(6,14),16));
+ const boundary='MeiloXNCBL_'+secureHex(context,6);
+ const head=utf8Bytes('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="'+fileName+'"\r\nContent-Type: multipart/form-data\r\n\r\n');
+ const tail=utf8Bytes('\r\n--'+boundary+'--\r\n'),device=snapshot.device;
+ const {os,appver,versioncode,buildver,channel,packageType}=MOBILE_PROFILE;
+ let cookieHeader='MUSIC_U='+snapshot.musicU;
+ if(snapshot.musicA)cookieHeader+='; MUSIC_A='+snapshot.musicA;
+ if(snapshot.csrf)cookieHeader+='; __csrf='+snapshot.csrf;
+ cookieHeader+='; URS_APPID='+snapshot.ursAppId+'; deviceId='+device.deviceId;
+ if(device.sDeviceId)cookieHeader+='; sDeviceId='+device.sDeviceId;
+ cookieHeader+=`; os=${os}; osver=${device.osVersion}; appver=${appver}; versioncode=${versioncode}; buildver=${buildver}; channel=${channel}; mobilename=${device.model.replace(/ /g,'+')}; brand=${device.brand}; packageType=${packageType}`;
+ const headers={
+  'Content-Type':'multipart/form-data; boundary='+boundary,
+  'X-Music-U':snapshot.musicU,
+  'X-DeviceId':device.deviceId,
+  'X-Os':os,
+  'X-Osver':device.osVersion,
+  'X-Appver':appver,
+  'X-Buildver':buildver,
+  'User-Agent':mobileUserAgent(device.osVersion,device.model,device.buildId),
+  Cookie:cookieHeader,
+  Accept:'application/json'
+ };
+ if(device.sDeviceId)headers['X-SDeviceId']=device.sDeviceId;
+ return {request:{url:NCBL_ENDPOINT,method:'POST',headers,body:base64Bytes(head.concat(encoded,tail)),bodyEncoding:'base64',responseEncoding:'utf8',errorResponse:true},state:{...state,step:'historyNcbl',historyFileName:fileName}};
+}
 function historyWeblog(context,state){const p=state.params.parameters,{songId,source,sourceId}=historySource(p),start=state.params.action==='recordPlaybackStart',body={id:songId,type:'song',sourceId,source,sourcetype:source,content:'id='+sourceId,startlogtime:Math.floor(integer(p.startedAtMs,0,0,Number.MAX_SAFE_INTEGER)/1000),logtime:integer(p.endedAtMs||p.startedAtMs,0,0,Number.MAX_SAFE_INTEGER)};if(String(state.store.sessionType||context.config?.sessionType).toLowerCase()!=='mobile'){body.mainsite='1';body.mainsiteWeb='1';}if(!start)Object.assign(body,{download:0,end:text(p.endReason||'playend'),time:integer(p.timeSeconds),wifi:0});const out=request('/api/feedback/weblog',{logs:JSON.stringify([{action:start?'startplay':'play',json:body}])},context,{...state,step:'historyWeblog'},'eapi',{host:API,headers:{'X-Netease-Eapi-Profile':'playback-history'}});if(out.request)out.request.errorResponse=true;return out;}
 function respondHistory(response,state,context){if(state.step==='historyNcbl'){let body;try{if(typeof response.body==='string'&&response.body.length<=16384)body=parseJSON(response.body);}catch(_){}state.historyNcbl={fileAccepted:response.status>=200&&response.status<300&&Number(body?.code)===200&&array(body?.data?.successfiles).includes(state.historyFileName),httpStatus:integer(response.status),businessCode:body?.code==null?null:Number(body.code)};return historyWeblog(context,state);}let body;try{body=parseJSON(response.body);}catch(_){}const accepted=response.status>=200&&response.status<300,code=body?.code==null?null:Number(body.code);delete state.store.ncblEnding;return done({httpAccepted:accepted,httpStatus:integer(response.status),code,message:null,exceptionType:null,failureReason:accepted&&code===200?null:response.error||'UNAVAILABLE',endpoint:API+'/eapi/feedback/weblog',ncbl:state.historyNcbl},state,context);}
 
@@ -478,7 +548,30 @@ function utf8Bytes(value){const output=[];for(const char of value){const cp=char
 function md5(value){const bytes=utf8Bytes(value),length=bytes.length*8;bytes.push(128);while(bytes.length%64!==56)bytes.push(0);for(let i=0;i<8;i++)bytes.push(i<4?(length>>>i*8)&255:Math.floor(length/4294967296)>>>((i-4)*8)&255);let h=[0x67452301,0xefcdab89,0x98badcfe,0x10325476];const shifts=[[7,12,17,22],[5,9,14,20],[4,11,16,23],[6,10,15,21]];for(let base=0;base<bytes.length;base+=64){const words=[];for(let i=0;i<16;i++)words.push(bytes[base+i*4]|bytes[base+i*4+1]<<8|bytes[base+i*4+2]<<16|bytes[base+i*4+3]<<24);let[a,b,c,d]=h;for(let i=0;i<64;i++){let f,g;if(i<16){f=b&c|~b&d;g=i;}else if(i<32){f=d&b|~d&c;g=(5*i+1)%16;}else if(i<48){f=b^c^d;g=(3*i+5)%16;}else{f=c^(b|~d);g=7*i%16;}const x=(a+f+words[g]+Math.floor(Math.abs(Math.sin(i+1))*4294967296))|0,shift=shifts[i>>4][i%4],next=(b+((x<<shift)|(x>>>(32-shift))))|0;a=d;d=c;c=b;b=next;}h=[(h[0]+a)|0,(h[1]+b)|0,(h[2]+c)|0,(h[3]+d)|0];}return h.flatMap(value=>[0,8,16,24].map(shift=>(value>>>shift&255).toString(16).padStart(2,'0'))).join('');}
 function planKey(feature,action){return 'pending:'+feature+':'+action+':';}
 function hostEffect(context,state,type,parameters,phase){const continuation=persistPlan(planKey(state.params.feature,state.params.action),context,state,{phase});return done({hostEffect:{type,parameters},continuation},state,context);}
-function resumeEffect(params,context){const f=featureParams(params),continuation=object(f.parameters.$continuation);if(!Object.keys(continuation).length)return null;const state=continuationState(context,continuation,planKey(f.feature,f.action));if(state.nonce!==continuation.state?.nonce||state.expiresAt<Date.now()||state.params.feature!==f.feature||state.params.action!==f.action)problem('UNAVAILABLE');state.segmentRequests=0;const effect=object(continuation.effect);if(effect.ok!==true&&state.phase==='historyEncoded'&&effect.code!=='CANCELLED'){state.historyNcbl={fileAccepted:false,error:text(effect.code,100)};return historyWeblog(context,state);}if(effect.ok!==true)return done({status:effect.code==='CANCELLED'?'cancelled':'failed',code:text(effect.code||'UNAVAILABLE',100)},state,context);return resumeFeatureEffect(state,effect.result,context);}
+function resumeEffect(params,context){
+ const f=featureParams(params),continuation=object(f.parameters.$continuation);
+ if(!Object.keys(continuation).length)return null;
+ const phoneBinding=f.feature==='security'&&PHONE_BINDING_ACTIONS.has(f.action);
+ const state=continuationState(context,continuation,planKey(f.feature,f.action),phoneBinding||context.readOnlyStorage===true);
+ const now=Date.now();
+ if(state.nonce!==continuation.state?.nonce||state.expiresAt<now||state.params?.feature!==f.feature||state.params?.action!==f.action)problem('UNAVAILABLE');
+ if(phoneBinding){
+  const allowedSteps=f.action==='beginPhoneBinding'?['status','safecheck','replaceCheck']:
+   f.action==='sendPhoneBindingCode'?['send']:['submit'];
+  if(state.phase!=='phoneBindingSecurity'||!allowedSteps.includes(state.phoneBindingStep)||state.expiresAt>now+300000)problem('INVALID_RESPONSE');
+ }else if(state.phase==='phoneBindingSecurity')problem('INVALID_RESPONSE');
+ state.segmentRequests=0;
+ const effect=object(continuation.effect);
+ if(effect.ok!==true&&state.phase==='historyEncoded'&&effect.code!=='CANCELLED'){
+  state.historyNcbl={fileAccepted:false,error:text(effect.code,100)};
+  return historyWeblog(context,state);
+ }
+ if(effect.ok!==true){
+  const result={status:effect.code==='CANCELLED'?'cancelled':'failed',code:text(effect.code||'UNAVAILABLE',100)};
+  return phoneBinding?{result}:done(result,state,context);
+ }
+ return phoneBinding?resumePhoneBindingSecurity(context,state,effect.result,f.parameters):resumeFeatureEffect(state,effect.result,context);
+}
 function normalizePhone(p){const phone=text(p.phone,21).trim(),countryCode=text(p.countryCode||'86',5).trim().replace(/^\+/,'');if(!/^[0-9]{5,20}$/.test(phone)||!/^[0-9]{1,4}$/.test(countryCode))problem('INVALID_RESPONSE');return {phone,countryCode,username:countryCode==='86'?phone:countryCode+'-'+phone};}
 function ursRequest(path,parameters,body,context,state){const appId=state.store.ursAppId||'',installation=state.store.ursInstallationId||(state.store.ursInstallationId=secureHex(context));const requestParameters={appId,product:'music',platform:'android',version:'1.6.12',uniqueId:installation,time:Date.now(),reqId:secureHex(context,1),...parameters};return {request:{sdk:'netease.urs',url:'https://sdk.reg.163.com'+path,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters:requestParameters,body:{utid:appId,rtid:secureHex(context,2),...body}}),responseEncoding:'utf8'},state:{...state,step:'urs',ursPath:path,ursParameters:parameters,ursBody:body,puzzleSolved:state.puzzleRetry===true,puzzleRetry:false}};}
 function startMobileLogin(params,context,state){const f=featureParams(params),s=state||{params:f,store:newStore(context)},p=f.parameters,account=normalizePhone(p);s.account=account;if(!s.store.ursAppId&&context.config?.ursAppId)s.store.ursAppId=text(context.config.ursAppId,1000);if(f.action==='loginWithMobilePassword'){if(!s.passwordMd5)s.passwordMd5=md5(nonempty(p.password,1000));delete s.params.parameters.password;}if(!s.store.ursAppId)return ursRequest('/uns/sdk/app/v1/ini',{}, {sdv:{}},context,{...s,ursPhase:'initialize'});return continueUrs(context,s);}
@@ -537,9 +630,38 @@ const OFFICIAL_PAGES={
  SecurityCenter:['账号安全','https://st.music.163.com/st/user-new/securitycenter/index.html']
 };
 const WEB_ALIASES={'device.info':'device.info','page.info':'page.info','page.setTitle':'page.title','page.setUI':'page.ui','navigator.openURL':'navigation.open','browser.open':'navigation.open','nm.login.openURL':'navigation.open','navigator.pop':'navigation.close','user.isLogin':'session.present','nm.user.isLogin':'session.present','user.baseinfo':'session.profile','nm.user.baseinfo':'session.profile','baseUser.info':'session.profile','nm.user.h5UserInfo':'session.profile','user.login':'session.login','nm.user.login':'session.login','toast.show':'toast.show'};
-function openOfficialPage(context,state){accountRequired(context,state.store);const page=OFFICIAL_PAGES[state.params.parameters.page];if(!page)problem('UNSUPPORTED');return hostEffect(context,state,'web.page',{url:page[1],title:page[0],cookieNames:['MUSIC_U','MUSIC_A','__csrf'],cookieHeaders:{'music.163.com':webSessionCookie(context,state),'st.music.163.com':webSessionCookie(context,state)},allowedHosts:['music.163.com','st.music.163.com'],bridgeAliases:WEB_ALIASES,urlMappings:[{scheme:'orpheus',host:'rnpage',pathPrefix:'/ReactNativeMusician',feature:'web',action:'openPage',parameters:{page:'MusicianApply'}}]},'webPage');}
+function openOfficialPage(context,state){
+ accountRequired(context,state.store);
+ const pageName=state.params.parameters.page,page=OFFICIAL_PAGES[pageName];
+ if(!page)problem('UNSUPPORTED');
+ const allowedHosts=['music.163.com','st.music.163.com'],cookieHeader=officialPageCookie(context,state);
+ return hostEffect(context,state,'web.page',{
+  url:page[1],
+  title:page[0],
+  cookieNames:['MUSIC_U','MUSIC_A','__csrf'],
+  cookieHeaders:Object.fromEntries(allowedHosts.map(host=>[host,cookieHeader])),
+  allowedHosts,
+  userAgentSuffix:`CloudMusic/0.1.2 NeteaseMusic/${MOBILE_PROFILE.appver}`,
+  clientAppVersion:MOBILE_PROFILE.appver,
+  bridgeAliases:WEB_ALIASES,
+  urlMappings:[{scheme:'orpheus',host:'rnpage',pathPrefix:'/ReactNativeMusician',feature:'web',action:'openPage',parameters:{page:'MusicianApply'}}]
+ },'webPage');
+}
 
-function webSessionCookie(context,state){const header=cookie(context,state.store),fields={...object(context.config),...state.store},values={MUSIC_U:token(header,'MUSIC_U'),MUSIC_A:token(header,'MUSIC_A')||text(fields.musicA,16000),__csrf:token(header,'__csrf')||text(fields.csrf,1000)};return Object.entries(values).filter(([,value])=>value).map(([key,value])=>key+'='+value).join('; ');}
+function officialPageCookie(context,state){
+ const header=cookie(context,state.store),fields={...object(context.config),...state.store};
+ const values={
+  MUSIC_U:token(header,'MUSIC_U'),
+  MUSIC_A:token(header,'MUSIC_A')||text(fields.musicA,16000),
+  URS_APPID:text(fields.ursAppId,1000)||token(header,'URS_APPID'),
+  __csrf:token(header,'__csrf')||text(fields.csrf,1000),
+  deviceId:text(fields.deviceId,8192)||token(header,'deviceId'),
+  sDeviceId:text(fields.sDeviceId,8192)||token(header,'sDeviceId'),
+  os:MOBILE_PROFILE.os,
+  appver:MOBILE_PROFILE.appver
+ };
+ return Object.entries(values).filter(([,value])=>value.trim()&&!/[;\r\n]/.test(value)).map(([key,value])=>key+'='+value).join('; ');
+}
 
 const SHUFFLE_PARENT='RandomPlaylist_Adjustment_Android';
 const SHUFFLE_CHILDREN={t1:'RandomPlaylist_Adjustment_T1_Android',t2:'RandomPlaylist_Adjustment_T2_Android',t3:'RandomPlaylist_Adjustment_T3_Android'};
@@ -576,7 +698,7 @@ const FEATURES={
  account:['accountProfile','accountDetail','accountPlaylists','accountConnections','setArtistFollowed'],
  podcasts:['podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','setPodcastSubscribed','search'],
  discovery:['searchCategories','searchDiscovery','dailySongs','homePlayback','personalRadio','cloudShuffle','shuffleInput','shufflePolicy','privateFmModes','intelligence','topLists','playlistCategories','searchSuggestions','searchHot'],
- security:['summary','musician','phoneBinding','devices','authorizations','removeDevice','revokeAuthorization','sendDeviceVerificationCode','bindings','protection'],
+ security:['summary','musician','phoneBinding','beginPhoneBinding','sendPhoneBindingCode','submitPhoneBindingCode','confirmPhoneBinding','devices','authorizations','removeDevice','revokeAuthorization','sendDeviceVerificationCode','bindings','protection'],
  cloud:['cloudSongs','deleteCloudSong','uploadCloudSong'],
  stats:['userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs'],
  history:['recordPlaybackStart','recordPlaybackDuration'],
@@ -609,6 +731,176 @@ function alternateVersionTrack(body,trackId){
 function togetherPlayback(data){const playlist=object(data.playlist),mode=text(playlist.playMode),random=/RANDOM|SHUFFLE/i.test(mode),songs=array(object(playlist[random?'randomList':'displayList']).result).map(value=>identifier(value)).filter(Boolean),command=object(data.playCommand),play=text(command.playStatus).toUpperCase(),type=text(command.commandType).toUpperCase();return {songIds:[...new Set(songs)],playMode:mode||null,command:Object.keys(command).length?{commandType:type||null,targetSongId:identifier(command.targetSongId),formerSongId:identifier(command.formerSongId),progressMs:integer(command.progress,0,0,Number.MAX_SAFE_INTEGER),isPlaying:['PLAY','PLAYING'].includes(play)?true:['PAUSE','PAUSED'].includes(play)?false:['PLAY','GOTO','NEXT','PREV'].includes(type)?true:type==='PAUSE'?false:null,clientSequence:integer(command.clientSeq,0,0,Number.MAX_SAFE_INTEGER),serverSequence:integer(command.serverSeq,0,0,Number.MAX_SAFE_INTEGER)}:null};}
 const READ_FALLBACK=new Set(['privateConversations','privateMessages','messageContacts','listenTogetherStatus','accountDetail','accountPlaylists','accountConnections','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','cloudSongs','userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs']);
 function featureRequest(path,fields,context,state,mode='weapi',step='feature'){return request(path,fields,context,{...state,step,mode,wirePath:path,wireFields:fields},mode);}
+
+const PHONE_BINDING_ACTIONS=new Set(['beginPhoneBinding','sendPhoneBindingCode','submitPhoneBindingCode','confirmPhoneBinding']);
+const PHONE_BINDING_RISK={8810:'unsafeEnvironment',8820:'unsupportedClient',8821:'captchaRequired'};
+const PHONE_REPLACEMENT_LIMIT={8840:'frequencyLimit',8841:'recentLogin'};
+const PHONE_REPLACEMENT_SCENE=2;
+function phoneBindingOwner(context,state){
+ const session=authKey(context,state.store);
+ if(!session)problem('AUTH_REQUIRED');
+ return md5(session);
+}
+function savePhoneBindingFlow(state,flow){
+ state.store.phoneBindingFlow=JSON.stringify({...flow,expiresAt:Date.now()+300000});
+}
+function phoneBindingInput(context,state,parameters){
+ const flow=object(parseJson(state.store.phoneBindingFlow,null)),action=state.params.action;
+ if(flow.id!==parameters.flowId||flow.owner!==phoneBindingOwner(context,state)||!Number.isSafeInteger(flow.expiresAt))problem('VERIFICATION_REQUIRED');
+ if(flow.expiresAt<=Date.now())return null;
+ const expectedConfirmation=action==='confirmPhoneBinding';
+ if(expectedConfirmation?flow.stage!=='confirm':!['old','new'].includes(flow.stage))problem('VERIFICATION_REQUIRED');
+ const {phone,countryCode}=normalizePhone(parameters),phoneDigest=md5(flow.id+':'+countryCode+':'+phone);
+ if(action==='sendPhoneBindingCode')return {flow,phone,countryCode,phoneDigest};
+ if(flow.phoneDigest!==phoneDigest)problem('VERIFICATION_REQUIRED');
+ const code=String(parameters.code??'');
+ if(!/^[0-9]{4,8}$/.test(code))problem('INVALID_RESPONSE');
+ return {flow,phone,countryCode,code,phoneDigest};
+}
+function phoneBindingExpired(context,state){
+ delete state.store.phoneBindingFlow;
+ return done({stage:'expired',reason:'flowExpired'},state,context);
+}
+function phoneBindingProof(context,state,phoneBindingStep){
+ const {feature,action}=state.params;
+ const name=phoneBindingStep==='safecheck'&&state.phoneBindingCaptchaAttempted?'netease.accountCaptcha':'netease.securityHeaders';
+ const continuation=persistPlan(planKey(feature,action),context,
+  {...state,phoneBindingStep,params:{feature,action,parameters:{}}},{phase:'phoneBindingSecurity'},true);
+ // The executor owns this frame and the original user input until the effect completes.
+ return {result:{hostEffect:{type:'sdk.call',parameters:{name,arguments:{}}},continuation}};
+}
+function startPhoneBinding(context,state){
+ const {action,parameters}=state.params,phoneBindingOwnerDigest=phoneBindingOwner(context,state);
+ if(action==='beginPhoneBinding')return phoneBindingProof(context,{...state,phoneBindingOwnerDigest,phoneBindingId:secureHex(context)},'status');
+ if(!phoneBindingInput(context,state,parameters))return phoneBindingExpired(context,state);
+ return phoneBindingProof(context,{...state,phoneBindingOwnerDigest},action==='sendPhoneBindingCode'?'send':'submit');
+}
+function resumePhoneBindingSecurity(context,state,result,parameters){
+ if(phoneBindingOwner(context,state)!==state.phoneBindingOwnerDigest)problem('AUTH_EXPIRED');
+ const proof=object(result),checkToken=nonempty(proof.checkToken,16000);
+ let path,fields;
+ switch(state.phoneBindingStep){
+  case 'status':
+   path='/api/user/binding/cellphone';fields={};break;
+  case 'safecheck':
+   path='/api/user/bindorunbind/safecheck';
+   fields={
+    yidunDeviceToken:nonempty(proof.ydDeviceToken,16000),
+    bizType:state.phoneBindingBound?'replace_cellphone':'bind_cellphone',
+    subBizType:'0',
+    secureCaptcha:state.phoneBindingCaptchaAttempted?nonempty(proof.validate,16000):''
+   };
+   break;
+  case 'replaceCheck':
+   path='/api/feedback/account/cellphone/replace/check';fields={};break;
+  case 'send':
+  case 'submit':{
+   const input=phoneBindingInput(context,state,parameters);
+   if(!input)return phoneBindingExpired(context,state);
+   const {flow,phone,countryCode,code,phoneDigest}=input;
+   state.phoneBindingFlow=flow;
+   state.phoneBindingPhoneDigest=phoneDigest;
+   // The Android bridge converts POST form values to strings before EAPI encryption.
+   const scene=String(flow.scene);
+   if(state.phoneBindingStep==='send'){
+    path='/api/middle/captcha/sent/v1';
+    fields={scene,ctcode:countryCode,cellphone:phone,...(flow.stage==='old'?{type:'1'}:{})};
+   }else{
+    path='/api/feedback/account/cellphone/replace';
+    fields=flow.stage==='old'?{scene,oldTel:phone,oldcaptcha:code,oldCountryCode:countryCode}:
+     {scene,newTel:phone,countryCode,captcha:code,...(flow.stage==='confirm'?{confirm:'true'}:{})};
+   }
+   break;
+  }
+  default:problem('INVALID_RESPONSE');
+ }
+ const cookies=object(proof.securityCookies);
+ return request(path,{...fields,rnBundleName:'find-account-back',rnBundleVersion:'0.0.2',checkToken},context,state,'eapi',
+  {headers:{'X-Netease-Eapi-Profile':'android','X-Netease-NMCID':text(cookies.nmcid),'X-Netease-NMDI':text(cookies.nmdi),
+   'X-Netease-NMTID':text(cookies.nmtid)},errorResponse:true});
+}
+function phoneBindingReady(context,state,stage){
+ const flow={
+  id:state.phoneBindingId,owner:state.phoneBindingOwnerDigest,stage,
+  scene:state.phoneBindingBound?PHONE_REPLACEMENT_SCENE:8
+ };
+ savePhoneBindingFlow(state,flow);
+ return done({flowId:flow.id,stage,bound:state.phoneBindingBound,maskedNumber:state.phoneBindingMaskedNumber},state,context);
+}
+function phoneBindingErrorMessage(body){
+ for(const value of [body.message,body.msg]){
+  if(typeof value!=='string')continue;
+  const message=value.replace(/[\p{Cc}\p{Cf}]+/gu,' ').trim().slice(0,240).replace(/[\uD800-\uDBFF]$/,'').trimEnd();
+  if(message)return message;
+ }
+ return '';
+}
+function respondPhoneBinding(response,state,context){
+ const step=state.phoneBindingStep,flow=state.phoneBindingFlow;
+ if(response.status===0&&response.error)problem(response.error==='TIMEOUT'?'TIMEOUT':response.error==='NETWORK'?'NETWORK':'INVALID_RESPONSE');
+ const recognized=step==='safecheck'?[8810,8820,8821,8830]:step==='replaceCheck'?[8840,8841]:[];
+ const body=parseResponseEnvelope(response);
+ const code=Number(body.code),data=object(body.data??body);
+ if(code!==200&&(step==='send'||step==='submit')&&![301,401,403].includes(code)){
+  const message=phoneBindingErrorMessage(body);
+  if(step==='submit'&&flow.stage==='new'&&flow.scene===PHONE_REPLACEMENT_SCENE&&!flow.oldPhoneVerified&&
+     code===400&&message==='验证信息为空'){
+   savePhoneBindingFlow(state,{...flow,stage:'old',phoneDigest:undefined});
+   return done({stage:'old',reason:'missingVerification'},state,context);
+  }
+  if(message)return {result:{stage:'rejected',message}};
+ }
+ requireResponseCode(code,recognized);
+ if(code!==200&&!recognized.includes(code))problem('INVALID_RESPONSE');
+ switch(step){
+  case 'status':{
+   if(typeof data.bind!=='boolean')problem('INVALID_RESPONSE');
+   state.phoneBindingBound=data.bind;
+   const number=text(data.number,32);
+   state.phoneBindingMaskedNumber=/^[+\d* -]{5,32}$/.test(number)?
+    number.includes('*')?number:'****'+number.replace(/\D/g,'').slice(-4):null;
+   return phoneBindingProof(context,state,'safecheck');
+  }
+  case 'safecheck':
+   if(code===8821&&!state.phoneBindingCaptchaAttempted){
+    return phoneBindingProof(context,{...state,phoneBindingCaptchaAttempted:true},'safecheck');
+   }
+   if(has(PHONE_BINDING_RISK,code))return done({stage:'blocked',reason:PHONE_BINDING_RISK[code]},state,context);
+   if(state.phoneBindingBound)return phoneBindingProof(context,{...state,phoneBindingNeedsOld:code===8830},'replaceCheck');
+   if(code!==200)problem('VERIFICATION_REQUIRED');
+   return phoneBindingReady(context,state,'new');
+  case 'replaceCheck':
+   if(has(PHONE_REPLACEMENT_LIMIT,code))return done({stage:'blocked',reason:PHONE_REPLACEMENT_LIMIT[code]},state,context);
+   return phoneBindingReady(context,state,state.phoneBindingNeedsOld?'old':'new');
+  case 'send':
+   savePhoneBindingFlow(state,{...flow,phoneDigest:state.phoneBindingPhoneDigest});
+   return done({stage:flow.stage,status:'sent',cooldownSeconds:60},state,context);
+  case 'submit':{
+   if(flow.stage==='old'){
+    savePhoneBindingFlow(state,{...flow,stage:'new',oldPhoneVerified:true,phoneDigest:undefined});
+    return done({stage:'new'},state,context);
+   }
+   const phoneCheck=object(data.phoneCheckResult),exist=phoneCheck.exist;
+   if([true,1,'true','1'].includes(data.replaceResult)||exist===-1||exist==='-1'){
+    delete state.store.phoneBindingFlow;
+    return done({stage:'complete'},state,context);
+   }
+   // Large numeric account IDs are preserved as strings by parseJSON.
+   const existingAccount=Number.isSafeInteger(exist)&&exist>=0||
+    typeof exist==='string'&&/^(?:0|[1-9][0-9]{0,18})$/.test(exist);
+   // NetEase also renders conflict details from the returned phone and account name.
+   const conflictDetails=typeof phoneCheck.cellphone==='string'&&/^[+\d* -]{5,32}$/.test(phoneCheck.cellphone)&&
+    typeof phoneCheck.nickname==='string'&&phoneCheck.nickname.trim().length>0;
+   if(flow.stage==='new'&&(existingAccount||conflictDetails)){
+    savePhoneBindingFlow(state,{...flow,stage:'confirm'});
+    return done({stage:'confirm',reason:'phoneInUse'},state,context);
+   }
+   problem('INVALID_RESPONSE','unrecognized-phone-replace-result',code);
+  }
+  default:problem('INVALID_RESPONSE');
+ }
+}
+
 function cloudShuffleRequest(playlistId,context,state,route='native'){
  const p=state.params.parameters,path='/api/playlist/random/list/get',fields={playlistId:id(playlistId),songId:id(p.songId)},alg=text(p.alg,1000);
  if(route==='native'||alg)fields.alg=alg;
@@ -652,6 +944,7 @@ function startFeature(params,context,state){
  if(action==='logout'){s.store={cookie:''};return done(true,s,context);}
  if(!['match','podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','search','searchDiscovery','topLists','playlistCategories','searchSuggestions','searchHot','qrKey','qrStatus','requestMobileSmsCode','loginWithMobileSms','comments','floorComments','songWiki','accountDetail','accountPlaylists','accountConnections','userPlayRecords','shareLink'].includes(action))accountRequired(context,s.store);
  if(action==='summary')return startSecuritySummary(context,s);
+ if(PHONE_BINDING_ACTIONS.has(action))return startPhoneBinding(context,s);
  if(['recordPlaybackStart','recordPlaybackDuration'].includes(action))return beginHistory(context,s);
  if(action==='musician')return hostEffect(context,s,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'musicianSecurity');
  const send=(path,fields={},mode='weapi')=>featureRequest(path,fields,context,s,mode);
@@ -741,6 +1034,7 @@ function startFeature(params,context,state){
 }
 function respondFeature(response,state,context){
  const f=state.params,p=f.parameters,action=f.action;
+ if(state.phoneBindingStep)return respondPhoneBinding(response,state,context);
  if(state.step==='songWikiTrackDetails'){
   let body;
   try{body=parseResponse(response,state,context);}
@@ -867,10 +1161,29 @@ function searchCategories(){return [{id:'charts',title:'排行榜',kind:'playlis
 function parsePcQr(value){const raw=text(value,8192).trim(),match=raw.match(/^(https?):\/\/([^/?#]+)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/i);if(!match||!/^music\.163\.com(?::(?:80|443))?$/i.test(match[2])||!['/login','/login/','/st/platform/scanlogin','/st/platform/scanlogin/'].includes(match[3]))return null;const fields={};for(const pair of String(match[4]||'').split('&')){if(!pair.trim())continue;const at=pair.indexOf('='),name=decodeLink(at<0?pair:pair.slice(0,at)),entry=decodeLink(at<0?'':pair.slice(at+1));if(name==null||entry==null)return null;(fields[name]??=[]).push(entry);}const key=fields.codekey?.find(value=>value.trim());if(!key||key.length>2048)return null;const trace=fields.login_traceId?.find(value=>value.trim());if(trace&&trace.length>2048)return null;return {key,clientTraceId:trace||null,rawValue:raw};}
 
 const CORE=['links.resolve','catalog.search','catalog.track','catalog.tracks','album.get','album.tracks','artist.get','artist.tracks','artist.albums','playlist.get','playlist.tracks','feed.home','feed.discover','account.get','library.likedTracks','library.createdPlaylists','library.savedPlaylists','library.savedAlbums','library.followedArtists','track.liked','track.like','collection.saved','collection.save','playlist.create','playlist.update','playlist.delete','playlist.addTracks','playlist.removeTracks','playlist.reorderTracks','playback.resolve','playback.qualities'];
-function guard(fn){try{return fn();}catch(error){return withDiagnostic({error:error?.sourceCode||'INVALID_RESPONSE'},error);}}
-const plugin={onResponse(operation,response,state,context){return guard(()=>operation==='feature.invoke'?respondFeature(response,state,context):respondCore(operation,response,state,context));}};
+function guard(fn,cleanup){
+ try{return fn();}catch(error){
+  const code=error?.sourceCode||'INVALID_RESPONSE',storage=cleanup?.();
+  return withDiagnostic(storage?{result:{status:'failed',code},storage}:{error:code},error);
+ }
+}
+function failedFeatureResumeStorage(params,context){
+ const frame=params?.parameters?.$continuation?.state;
+ if(typeof frame?.key!=='string')return null;
+ let feature;
+ try{feature=featureParams(params);}catch(_){return null;}
+ return failedFeaturePlanStorage(context,feature,frame.nonce,frame.key);
+}
+const plugin={
+ onResponse(operation,response,state,context){
+  if(operation==='feature.invoke'){
+   return guard(()=>respondFeature(response,state,context),()=>failedFeaturePlanStorage(context,state?.params,state?.nonce));
+  }
+  return guard(()=>respondCore(operation,response,state,context));
+ }
+};
 for(const operation of CORE)plugin[operation]=(params,context)=>guard(()=>startCore(operation,params,context));
-plugin['feature.invoke']=(params,context)=>guard(()=>startFeature(params,context));
+plugin['feature.invoke']=(params,context)=>guard(()=>startFeature(params,context),()=>failedFeatureResumeStorage(params,context));
 globalThis.sourcePlugin=plugin;
 
 })();

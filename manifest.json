@@ -3,7 +3,7 @@
   "providerId": "netease",
   "name": "网易云音乐",
   "author": "MeiloX contributors",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "apiVersion": 2,
   "entry": "index.js",
   "concurrentReadOperations": [
@@ -176,6 +176,7 @@
       "netease.transport",
       "netease.urs",
       "netease.securityHeaders",
+      "netease.accountCaptcha",
       "netease.ursPuzzle",
       "netease.ursCaptcha",
       "netease.history"
@@ -325,6 +326,10 @@
       "summary",
       "musician",
       "phoneBinding",
+      "beginPhoneBinding",
+      "sendPhoneBindingCode",
+      "submitPhoneBindingCode",
+      "confirmPhoneBinding",
       "devices",
       "authorizations",
       "removeDevice",

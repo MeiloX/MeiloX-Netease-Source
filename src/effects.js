@@ -3,7 +3,30 @@ function utf8Bytes(value){const output=[];for(const char of value){const cp=char
 function md5(value){const bytes=utf8Bytes(value),length=bytes.length*8;bytes.push(128);while(bytes.length%64!==56)bytes.push(0);for(let i=0;i<8;i++)bytes.push(i<4?(length>>>i*8)&255:Math.floor(length/4294967296)>>>((i-4)*8)&255);let h=[0x67452301,0xefcdab89,0x98badcfe,0x10325476];const shifts=[[7,12,17,22],[5,9,14,20],[4,11,16,23],[6,10,15,21]];for(let base=0;base<bytes.length;base+=64){const words=[];for(let i=0;i<16;i++)words.push(bytes[base+i*4]|bytes[base+i*4+1]<<8|bytes[base+i*4+2]<<16|bytes[base+i*4+3]<<24);let[a,b,c,d]=h;for(let i=0;i<64;i++){let f,g;if(i<16){f=b&c|~b&d;g=i;}else if(i<32){f=d&b|~d&c;g=(5*i+1)%16;}else if(i<48){f=b^c^d;g=(3*i+5)%16;}else{f=c^(b|~d);g=7*i%16;}const x=(a+f+words[g]+Math.floor(Math.abs(Math.sin(i+1))*4294967296))|0,shift=shifts[i>>4][i%4],next=(b+((x<<shift)|(x>>>(32-shift))))|0;a=d;d=c;c=b;b=next;}h=[(h[0]+a)|0,(h[1]+b)|0,(h[2]+c)|0,(h[3]+d)|0];}return h.flatMap(value=>[0,8,16,24].map(shift=>(value>>>shift&255).toString(16).padStart(2,'0'))).join('');}
 function planKey(feature,action){return 'pending:'+feature+':'+action+':';}
 function hostEffect(context,state,type,parameters,phase){const continuation=persistPlan(planKey(state.params.feature,state.params.action),context,state,{phase});return done({hostEffect:{type,parameters},continuation},state,context);}
-function resumeEffect(params,context){const f=featureParams(params),continuation=object(f.parameters.$continuation);if(!Object.keys(continuation).length)return null;const state=continuationState(context,continuation,planKey(f.feature,f.action));if(state.nonce!==continuation.state?.nonce||state.expiresAt<Date.now()||state.params.feature!==f.feature||state.params.action!==f.action)problem('UNAVAILABLE');state.segmentRequests=0;const effect=object(continuation.effect);if(effect.ok!==true&&state.phase==='historyEncoded'&&effect.code!=='CANCELLED'){state.historyNcbl={fileAccepted:false,error:text(effect.code,100)};return historyWeblog(context,state);}if(effect.ok!==true)return done({status:effect.code==='CANCELLED'?'cancelled':'failed',code:text(effect.code||'UNAVAILABLE',100)},state,context);return resumeFeatureEffect(state,effect.result,context);}
+function resumeEffect(params,context){
+ const f=featureParams(params),continuation=object(f.parameters.$continuation);
+ if(!Object.keys(continuation).length)return null;
+ const phoneBinding=f.feature==='security'&&PHONE_BINDING_ACTIONS.has(f.action);
+ const state=continuationState(context,continuation,planKey(f.feature,f.action),phoneBinding||context.readOnlyStorage===true);
+ const now=Date.now();
+ if(state.nonce!==continuation.state?.nonce||state.expiresAt<now||state.params?.feature!==f.feature||state.params?.action!==f.action)problem('UNAVAILABLE');
+ if(phoneBinding){
+  const allowedSteps=f.action==='beginPhoneBinding'?['status','safecheck','replaceCheck']:
+   f.action==='sendPhoneBindingCode'?['send']:['submit'];
+  if(state.phase!=='phoneBindingSecurity'||!allowedSteps.includes(state.phoneBindingStep)||state.expiresAt>now+300000)problem('INVALID_RESPONSE');
+ }else if(state.phase==='phoneBindingSecurity')problem('INVALID_RESPONSE');
+ state.segmentRequests=0;
+ const effect=object(continuation.effect);
+ if(effect.ok!==true&&state.phase==='historyEncoded'&&effect.code!=='CANCELLED'){
+  state.historyNcbl={fileAccepted:false,error:text(effect.code,100)};
+  return historyWeblog(context,state);
+ }
+ if(effect.ok!==true){
+  const result={status:effect.code==='CANCELLED'?'cancelled':'failed',code:text(effect.code||'UNAVAILABLE',100)};
+  return phoneBinding?{result}:done(result,state,context);
+ }
+ return phoneBinding?resumePhoneBindingSecurity(context,state,effect.result,f.parameters):resumeFeatureEffect(state,effect.result,context);
+}
 function normalizePhone(p){const phone=text(p.phone,21).trim(),countryCode=text(p.countryCode||'86',5).trim().replace(/^\+/,'');if(!/^[0-9]{5,20}$/.test(phone)||!/^[0-9]{1,4}$/.test(countryCode))problem('INVALID_RESPONSE');return {phone,countryCode,username:countryCode==='86'?phone:countryCode+'-'+phone};}
 function ursRequest(path,parameters,body,context,state){const appId=state.store.ursAppId||'',installation=state.store.ursInstallationId||(state.store.ursInstallationId=secureHex(context));const requestParameters={appId,product:'music',platform:'android',version:'1.6.12',uniqueId:installation,time:Date.now(),reqId:secureHex(context,1),...parameters};return {request:{sdk:'netease.urs',url:'https://sdk.reg.163.com'+path,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters:requestParameters,body:{utid:appId,rtid:secureHex(context,2),...body}}),responseEncoding:'utf8'},state:{...state,step:'urs',ursPath:path,ursParameters:parameters,ursBody:body,puzzleSolved:state.puzzleRetry===true,puzzleRetry:false}};}
 function startMobileLogin(params,context,state){const f=featureParams(params),s=state||{params:f,store:newStore(context)},p=f.parameters,account=normalizePhone(p);s.account=account;if(!s.store.ursAppId&&context.config?.ursAppId)s.store.ursAppId=text(context.config.ursAppId,1000);if(f.action==='loginWithMobilePassword'){if(!s.passwordMd5)s.passwordMd5=md5(nonempty(p.password,1000));delete s.params.parameters.password;}if(!s.store.ursAppId)return ursRequest('/uns/sdk/app/v1/ini',{}, {sdv:{}},context,{...s,ursPhase:'initialize'});return continueUrs(context,s);}
@@ -62,6 +85,35 @@ const OFFICIAL_PAGES={
  SecurityCenter:['账号安全','https://st.music.163.com/st/user-new/securitycenter/index.html']
 };
 const WEB_ALIASES={'device.info':'device.info','page.info':'page.info','page.setTitle':'page.title','page.setUI':'page.ui','navigator.openURL':'navigation.open','browser.open':'navigation.open','nm.login.openURL':'navigation.open','navigator.pop':'navigation.close','user.isLogin':'session.present','nm.user.isLogin':'session.present','user.baseinfo':'session.profile','nm.user.baseinfo':'session.profile','baseUser.info':'session.profile','nm.user.h5UserInfo':'session.profile','user.login':'session.login','nm.user.login':'session.login','toast.show':'toast.show'};
-function openOfficialPage(context,state){accountRequired(context,state.store);const page=OFFICIAL_PAGES[state.params.parameters.page];if(!page)problem('UNSUPPORTED');return hostEffect(context,state,'web.page',{url:page[1],title:page[0],cookieNames:['MUSIC_U','MUSIC_A','__csrf'],cookieHeaders:{'music.163.com':webSessionCookie(context,state),'st.music.163.com':webSessionCookie(context,state)},allowedHosts:['music.163.com','st.music.163.com'],bridgeAliases:WEB_ALIASES,urlMappings:[{scheme:'orpheus',host:'rnpage',pathPrefix:'/ReactNativeMusician',feature:'web',action:'openPage',parameters:{page:'MusicianApply'}}]},'webPage');}
+function openOfficialPage(context,state){
+ accountRequired(context,state.store);
+ const pageName=state.params.parameters.page,page=OFFICIAL_PAGES[pageName];
+ if(!page)problem('UNSUPPORTED');
+ const allowedHosts=['music.163.com','st.music.163.com'],cookieHeader=officialPageCookie(context,state);
+ return hostEffect(context,state,'web.page',{
+  url:page[1],
+  title:page[0],
+  cookieNames:['MUSIC_U','MUSIC_A','__csrf'],
+  cookieHeaders:Object.fromEntries(allowedHosts.map(host=>[host,cookieHeader])),
+  allowedHosts,
+  userAgentSuffix:`CloudMusic/0.1.2 NeteaseMusic/${MOBILE_PROFILE.appver}`,
+  clientAppVersion:MOBILE_PROFILE.appver,
+  bridgeAliases:WEB_ALIASES,
+  urlMappings:[{scheme:'orpheus',host:'rnpage',pathPrefix:'/ReactNativeMusician',feature:'web',action:'openPage',parameters:{page:'MusicianApply'}}]
+ },'webPage');
+}
 
-function webSessionCookie(context,state){const header=cookie(context,state.store),fields={...object(context.config),...state.store},values={MUSIC_U:token(header,'MUSIC_U'),MUSIC_A:token(header,'MUSIC_A')||text(fields.musicA,16000),__csrf:token(header,'__csrf')||text(fields.csrf,1000)};return Object.entries(values).filter(([,value])=>value).map(([key,value])=>key+'='+value).join('; ');}
+function officialPageCookie(context,state){
+ const header=cookie(context,state.store),fields={...object(context.config),...state.store};
+ const values={
+  MUSIC_U:token(header,'MUSIC_U'),
+  MUSIC_A:token(header,'MUSIC_A')||text(fields.musicA,16000),
+  URS_APPID:text(fields.ursAppId,1000)||token(header,'URS_APPID'),
+  __csrf:token(header,'__csrf')||text(fields.csrf,1000),
+  deviceId:text(fields.deviceId,8192)||token(header,'deviceId'),
+  sDeviceId:text(fields.sDeviceId,8192)||token(header,'sDeviceId'),
+  os:MOBILE_PROFILE.os,
+  appver:MOBILE_PROFILE.appver
+ };
+ return Object.entries(values).filter(([,value])=>value.trim()&&!/[;\r\n]/.test(value)).map(([key,value])=>key+'='+value).join('; ');
+}

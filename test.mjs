@@ -332,7 +332,7 @@ const loggedOut={...signed,storage:{cookie:''}};assert.equal(value('account.get'
 function flow(action,parameters,respond,effect,initial=signed,observe=()=>{}){
  let context=clone(initial),argumentsValue={feature:Object.keys(manifest.features).find(feature=>manifest.features[feature].includes(action)),action,parameters:clone(parameters)},result=clone(plugin['feature.invoke'](argumentsValue,context)),requests=[],effects=[],hops=0;
  for(let count=0;count<30;count++){
-  assert.equal(result.error,undefined,'Flow '+action+' error '+JSON.stringify(result));observe(result);
+  assert.equal(result.error,undefined,'Flow '+action+' error '+JSON.stringify(result));observe(result,context);
   if(result.request){assert(hops++<4,'Flow segment must retain HTTP bound');requests.push(result.request);const response=respond(result.request,result.state,requests.length-1);result=clone(plugin.onResponse('feature.invoke',clone(response),clone(result.state),context));continue;}
   context.storage=clone(result.storage||context.storage);
   if(result.result?.hostEffect){effects.push(result.result.hostEffect);const reply=result.result.hostEffect.type==='source.continue'?null:effect(result.result.hostEffect,effects.length-1);argumentsValue={feature:argumentsValue.feature,action,parameters:{...clone(parameters),$continuation:{state:result.result.continuation,effect:reply?.ok===false?reply:{ok:true,result:reply},token:'host-bound-token'}}};context.secureRandomBase64=Buffer.alloc(256,effects.length+1).toString('base64');result=clone(plugin['feature.invoke'](argumentsValue,context));hops=0;continue;}
@@ -490,6 +490,9 @@ assert.equal(lastValidList.hasMore,false);
 const resilientAlbums=value('library.savedAlbums',{limit:10},[profile,{code:200,data:[null,{id:0},{id:30,name:'Album',artists:[{id:3,name:'Artist'}],size:5,picUrl:'https://p1.music.126.net/a.jpg'}],count:1,hasMore:false}]);assert.deepEqual(resilientAlbums.items.map(v=>v.album.albumId),['30']);
 const resilientArtists=value('library.followedArtists',{limit:10},[profile,{code:200,data:[null,{id:'bad'},{id:40,name:'Artist',picUrl:'https://p1.music.126.net/ar.jpg'}],count:1,hasMore:false}]);assert.deepEqual(resilientArtists.items.map(v=>v.artist.artistId),['40']);
 const webSwitch=flow('webLogin',{},request=>{assert.equal(JSON.parse(request.body).header.os,'pc');return {status:200,body:JSON.stringify(profile)};},()=>({cookie:'MUSIC_U=web-switched; __csrf=webcsrf'}),{...clone(entropy),storage:{cookie:'MUSIC_U=old-mobile; MUSIC_A=old-anon',sessionType:'Mobile',musicA:'old-anon'}});assert.equal(webSwitch.result.id,'7');assert.equal(webSwitch.storage.sessionType,'Web');
+assert.equal(webSwitch.effects[0].type,'web.auth');
+assert.equal(webSwitch.effects[0].parameters.userAgentSuffix,undefined);
+assert.equal(webSwitch.effects[0].parameters.clientAppVersion,undefined);
 // Full index and metadata are returned to the host without creating source snapshots.
 const snapshotIds=completeShuffleIds.slice(0,1534),snapshotPlaylist={...playlist(),trackCount:snapshotIds.length,trackIds:snapshotIds.map(id=>({id}))};
 const snapshotContext={...clone(signed),account:{userId:'7'},storage:{cookie:signed.config.cookie,'pending:fixture':'keep-pending'}};
@@ -554,9 +557,94 @@ assert.deepEqual(wiki.result.result.similarSongs,[{id:'43',title:'Similar song',
 assert.equal(value('feature.invoke',wikiParams,[wikiBody,{code:200,songs:[{...alternateOrigin,id:43}],privileges:[{id:43,cs:true}]}],anonymous).similarSongs[0].hasAlternateVersion,undefined);
 assert.equal(value('feature.invoke',wikiParams,[wikiBody,{code:500}],anonymous).similarSongs[0].id,'43');
 // Mobile telemetry keeps protocol and HTTP in the source; the SDK only encodes bytes.
+const mobileClient={appver:'9.6.36',versioncode:'9006036',buildver:'261125145047',channel:'netease'};
+const mobileUserAgentPrefix=`NeteaseMusic/${mobileClient.appver}.${mobileClient.buildver}(${mobileClient.versioncode});`;
+function assertMobileClientCookies(header){
+ for(const [key,value] of Object.entries(mobileClient))assert(header.split('; ').includes(`${key}=${value}`));
+}
+const incomingSmsParameters={phone:'2025550100',countryCode:'1',code:'123456'};
+const incomingSmsContext={
+ ...clone(entropy),
+ storage:{cookie:'MUSIC_U=previous-session',sessionType:'Mobile',ursAppId:'sms-app',ursInstallationId:'sms-installation'},
+};
+let incomingSmsFinal,incomingSmsPendingContext;
+const incomingSms=flow('loginWithMobileSms',incomingSmsParameters,request=>{
+ const path=new URL(request.url).pathname;
+ const body=JSON.parse(request.body);
+ if(path==='/uns/sdk/login/mob/sms/v1/login'){
+  assert.equal(request.sdk,'netease.urs');
+  assert.equal(body.parameters.username,'1-2025550100');
+  assert.equal(body.parameters.smsCode,incomingSmsParameters.code);
+  assert.equal(body.parameters.appId,'sms-app');
+  return {status:200,body:'{"code":200,"data":{"token":"incoming-sms-proof"}}'};
+ }
+ if(path==='/eapi/middle/device-info/get'){
+  assert.equal(body.ydDeviceToken,security.ydDeviceToken);
+  return {status:200,body:'{"code":200,"data":{"sDeviceId":"sms-registered-device"}}'};
+ }
+ assert.equal(path,'/eapi/login/cellphone');
+ assert.equal(request.sdkConfig.mode,'eapi');
+ assert.equal(body.ursToken,'incoming-sms-proof');
+ assert.equal(body.checkToken,security.checkToken);
+ assert.equal(body.smsCode,undefined);
+ assert.equal(request.headers['x-sDeviceId'],'sms-registered-device');
+ assert.equal(request.headers['x-channel'],mobileClient.channel);
+ assert(request.headers['User-Agent'].startsWith(mobileUserAgentPrefix));
+ assertMobileClientCookies(request.headers.Cookie);
+ assert(!request.headers.Cookie.includes('MUSIC_U='));
+ return {status:200,body:JSON.stringify(profile),setCookies:['MUSIC_U=incoming-sms-session; Path=/']};
+},effect=>{
+ assert.equal(effect.type,'sdk.call');
+ assert.equal(effect.parameters.name,'netease.securityHeaders');
+ return {...security,sDeviceId:''};
+},incomingSmsContext,(frame,context)=>{
+ if(frame.state?.step==='mobileFinal'){
+  incomingSmsFinal=clone(frame);
+  incomingSmsPendingContext=clone(context);
+ }
+});
+assert.equal(incomingSms.requests.length,3);
+assert.equal(incomingSms.effects.length,1);
+assert.equal(incomingSms.result.authenticated,true);
+assert.equal(incomingSms.storage.sessionType,'Mobile');
+assert(incomingSms.storage.cookie.includes('MUSIC_U=incoming-sms-session'));
+assert.equal(incomingSms.storage.ursLoginToken,undefined);
+const deniedIncomingSms=clone(plugin.onResponse('feature.invoke',{
+ status:200,body:'{"code":500}',setCookies:['MUSIC_U=denied-session; Path=/'],
+},incomingSmsFinal.state,incomingSmsPendingContext));
+assert.deepEqual(deniedIncomingSms.result,{status:'failed',code:'UNAVAILABLE'});
+assert.deepEqual(deniedIncomingSms.diagnostic,{reason:'api-error',apiCode:500});
+const incomingSmsPlanKey=`pending:login:loginWithMobileSms:${incomingSmsFinal.state.nonce}`;
+assert(incomingSmsPendingContext.storage[incomingSmsPlanKey]);
+const expectedFailedSmsStorage={...incomingSmsPendingContext.storage};
+delete expectedFailedSmsStorage[incomingSmsPlanKey];
+assert.deepEqual(deniedIncomingSms.storage,expectedFailedSmsStorage);
+assert.equal(deniedIncomingSms.storage.cookie,'MUSIC_U=previous-session');
+
 const mobileHistoryContext={...clone(entropy),config:{...signed.config,deviceId:'snapshot-device',sDeviceId:'snapshot-safe-device',ursAppId:'history-app'},device:{osVersion:'17',model:'Fixture Model',brand:'Fixture',processName:'app.fixture',pid:123,buildId:'BUILD'}};
 const historyParameters={songId:'42',source:'list',sourceId:'10',startedAtMs:1700000000000,title:'Fixture song',artist:'Fixture artist',durationMs:180000};
-const historyStart=flow('recordPlaybackStart',historyParameters,request=>{if(new URL(request.url).host==='clientlogsf.music.163.com'){assert.equal(request.errorResponse,true);assert.equal(request.bodyEncoding,'base64');const bytes=Buffer.from(request.body,'base64'),serialized=bytes.toString('latin1'),filename=serialized.match(/filename="([^"]+)"/)[1];assert(serialized.includes('\x00\x01\x02'));assert.equal(request.headers['X-DeviceId'],'snapshot-device');return {status:200,body:JSON.stringify({code:200,data:{successfiles:[filename]}})};}return {status:0,body:'',error:'NETWORK'};},effect=>{assert.equal(effect.parameters.name,'netease.history');const args=effect.parameters.arguments,record=Buffer.from(args.recordBase64,'base64').toString('utf8').split('\u0001');assert.equal(args.meta.MUSIC_U,'fixture-session');assert.equal(record[1],'_plv');const data=JSON.parse(record[2]);assert.equal(data.id,42);assert.equal(data.startlogtime,1700000000);assert.equal(data.pid,123);assert.equal(data.songName,'Fixture song');return {bodyBase64:'AAEC'};},mobileHistoryContext);assert.equal(historyStart.result.httpAccepted,false);assert.equal(historyStart.result.ncbl.fileAccepted,true);
+const historyStart=flow('recordPlaybackStart',historyParameters,request=>{
+ if(new URL(request.url).host!=='clientlogsf.music.163.com')return {status:0,body:'',error:'NETWORK'};
+ assert.equal(request.errorResponse,true);assert.equal(request.bodyEncoding,'base64');
+ const bytes=Buffer.from(request.body,'base64'),serialized=bytes.toString('latin1'),filename=serialized.match(/filename="([^"]+)"/)[1];
+ assert(serialized.includes('\x00\x01\x02'));
+ assert.equal(request.headers['X-DeviceId'],'snapshot-device');
+ assert.equal(request.headers['X-Appver'],mobileClient.appver);
+ assert.equal(request.headers['X-Buildver'],mobileClient.buildver);
+ assert.equal(request.headers['User-Agent'],`${mobileUserAgentPrefix}Dalvik/2.1.0 (Linux; U; Android 17; Fixture Model Build/BUILD)`);
+ assertMobileClientCookies(request.headers.Cookie);
+ return {status:200,body:JSON.stringify({code:200,data:{successfiles:[filename]}})};
+},effect=>{
+ assert.equal(effect.parameters.name,'netease.history');
+ const args=effect.parameters.arguments,record=Buffer.from(args.recordBase64,'base64').toString('utf8').split('\u0001');
+ assert.equal(args.meta.MUSIC_U,'fixture-session');
+ assert.equal(args.meta.appver,mobileClient.appver);
+ assert.equal(args.meta.buildver,mobileClient.buildver);
+ assert.equal(record[1],'_plv');
+ const data=JSON.parse(record[2]);
+ assert.equal(data.id,42);assert.equal(data.startlogtime,1700000000);assert.equal(data.pid,123);assert.equal(data.songName,'Fixture song');
+ return {bodyBase64:'AAEC'};
+},mobileHistoryContext);assert.equal(historyStart.result.httpAccepted,false);assert.equal(historyStart.result.ncbl.fileAccepted,true);
 const historyEnd=flow('recordPlaybackDuration',{...historyParameters,endedAtMs:1700000060500,playedDurationMs:60500,timeSeconds:60,endReason:'trackdone'},request=>{if(new URL(request.url).host==='clientlogsf.music.163.com'){assert.equal(request.headers['X-DeviceId'],'snapshot-device');return {status:0,body:'',error:'NETWORK'};}return {status:200,body:'{"code":200}'};},effect=>{const record=Buffer.from(effect.parameters.arguments.recordBase64,'base64').toString('utf8').split('\u0001');assert.equal(record[1],'_pld');assert.equal(JSON.parse(record[2]).time,60);return {bodyBase64:'AAEC'};},{...clone(mobileHistoryContext),config:{...mobileHistoryContext.config,deviceId:'later-device'},storage:historyStart.storage});assert.equal(historyEnd.result.httpAccepted,true);assert.equal(historyEnd.result.ncbl.fileAccepted,false);assert.equal(JSON.parse(historyEnd.storage.ncblSessions).length,0);assert.equal(historyEnd.storage.ncblEnding,undefined);
 const failedCodec=flow('recordPlaybackStart',historyParameters,request=>{assert(new URL(request.url).pathname.endsWith('/feedback/weblog'));return {status:200,body:'{"code":200}'};},()=>({ok:false,code:'UNAVAILABLE'}),mobileHistoryContext);assert.equal(failedCodec.result.httpAccepted,true);assert.equal(failedCodec.result.ncbl.fileAccepted,false);
 // Sparse libraries and late liked-list discovery resume without leaking partial pages.
@@ -607,19 +695,242 @@ assert.deepEqual(value('links.resolve',{text:'Share https://music.163.com/#/song
 assert.equal(value('links.resolve',{url:'https://music.163.com.evil.invalid/song?id=42'},[],anonymous),null);
 assert.equal(value('links.resolve',{url:'https://music.163.com/song?id=42%2F..'},[],anonymous),null);
 const invitation=value('links.resolve',{text:'Join https://st.music.163.com/listen-together/a?roomId=r1&amp;inviterUid=9&songId=42'},[],anonymous);assert.equal(invitation.featureRoute,'listen_together');assert.deepEqual(invitation.parameters.invitation,{roomId:'r1',inviterId:'9',songId:'42'});
-const official=flow('openPage',{page:'DeviceManagement'},()=>assert.fail('Web effect owns network'),effect=>{assert.equal(effect.type,'web.page');assert.equal(effect.parameters.url,'https://st.music.163.com/g/device?full_screen=true&keep_status_bar=true');assert.equal(effect.parameters.bridgeAliases['nm.user.isLogin'],'session.present');assert.deepEqual(effect.parameters.cookieNames,['MUSIC_U','MUSIC_A','__csrf']);return {closed:true};},entropy);assert.equal(official.result.status,'closed');
+const officialPageContext={
+ ...clone(entropy),
+ config:{...entropy.config,ursAppId:'config-urs',deviceId:'config-device'},
+ storage:{
+  deviceId:'stored-device',
+  cookie:'MUSIC_U=fixture-session; MUSIC_A=fixture-anon; __csrf=fixture-csrf; URS_APPID=raw-urs; deviceId=raw-device; sDeviceId=raw-safe-device; os=pc; appver=old; unrelated=private'
+ }
+};
+for(const [page,url] of [
+ ['PhoneBinding','https://music.163.com/st/platform/bind'],
+ ['DeviceManagement','https://st.music.163.com/g/device?full_screen=true&keep_status_bar=true'],
+ ['SecurityCenter','https://st.music.163.com/st/user-new/securitycenter/index.html']
+]){
+ const official=flow('openPage',{page},()=>assert.fail('Web effect owns network'),effect=>{
+  assert.equal(effect.type,'web.page');
+  const params=effect.parameters;
+  assert.equal(params.url,url);
+  assert.equal(params.bridgeAliases['nm.user.isLogin'],'session.present');
+  assert.deepEqual(params.cookieNames,['MUSIC_U','MUSIC_A','__csrf']);
+  assert.deepEqual(params.allowedHosts,['music.163.com','st.music.163.com']);
+  assert.deepEqual(Object.keys(params.cookieHeaders),params.allowedHosts);
+  const expectedCookie=`MUSIC_U=fixture-session; MUSIC_A=fixture-anon; URS_APPID=config-urs; __csrf=fixture-csrf; deviceId=stored-device; sDeviceId=raw-safe-device; os=android; appver=${mobileClient.appver}`;
+  for(const host of params.allowedHosts)assert.equal(params.cookieHeaders[host],expectedCookie);
+  assert.equal(params.userAgentSuffix,`CloudMusic/0.1.2 NeteaseMusic/${mobileClient.appver}`);
+  assert.equal(params.clientAppVersion,mobileClient.appver);
+  return {closed:true};
+ },officialPageContext);
+ assert.equal(official.result.status,'closed');
+}
 assert.equal(drive('feature.invoke',{feature:'web',action:'openPage',parameters:{page:'https://unapproved.invalid'}},[],entropy).result.error,'UNSUPPORTED');
 // Device registration stays plugin-owned, and the final login uses the just-issued identity.
 const deviceProof={...security,sDeviceId:undefined,androidId:'private-android',model:'Fixture device'};
 const registered=flow('loginWithMobilePassword',{phone:'13800000000',password:'password'},request=>{const path=new URL(request.url).pathname;if(path.endsWith('/ini'))return {status:200,body:'{"code":200,"data":{"appId":"fixture-app-id"}}'};if(path.endsWith('/middle/device-info/get')){assert.equal(JSON.parse(request.body).androidId,'private-android');return {status:200,body:'{"code":200,"data":{"sDeviceId":"new-server-device","initAppBySDeviceId":true}}'};}assert.equal(request.headers['x-deviceId'],'new-server-device');assert.equal(request.headers['x-sDeviceId'],'new-server-device');assert(!request.headers.Cookie.includes('MUSIC_U='));assert(!request.headers.Cookie.includes('MUSIC_A='));assert.equal(JSON.parse(request.body).header,'{}');assert.equal(JSON.parse(request.sdkConfig.formFields).ydDeviceToken,'device-proof');return {status:200,body:JSON.stringify(profile),setCookies:['MUSIC_U=registered-session; Path=/']};},()=>deviceProof,entropy);assert.equal(registered.storage.deviceId,'new-server-device');assert.equal(registered.result.id,'7');
 const summary=flow('summary',{},request=>{const path=new URL(request.url).pathname;if(path.endsWith('/nuser/account/get'))return {status:200,body:JSON.stringify(profile)};const body=path.endsWith('/cellphone')?{code:200,data:{bind:true,number:'138****0000'}}:path.endsWith('/status/get')?{code:200,data:true}:path.endsWith('/device/list')?{code:200,data:{userDeviceList:[{}]}}:{code:200,bindings:[{type:1,tokenJsonStr:'{"nickname":"Bound name"}'}]};return {status:200,body:JSON.stringify(body)};},()=>assert.fail('Summary continuation is internal'),entropy);assert.equal(summary.result.phone,'138****0000');assert.equal(summary.result.deviceCount,1);assert.equal(summary.result.bindings[0].displayName,'Bound name');assert.equal(summary.effects[0].type,'source.continue');
+// Phone binding keeps eligibility, each SMS and explicit conflict confirmation in their server-defined order.
+const oldPhone='12345678000',newPhone='12345678001',phoneCode='012345',countryCode='86';
+const phoneStatus='/user/binding/cellphone',phoneSafecheck='/user/bindorunbind/safecheck';
+const phoneReplace='/feedback/account/cellphone/replace',phoneSms='/middle/captcha/sent/v1';
+const phoneCaptcha='fixture-captcha-proof';
+const phoneSecurityCookies={nmcid:'fixture-nmcid',nmdi:'fixture-nmdi',nmtid:'fixture-nmtid'};
+function phoneBindingCall(action,parameters,steps,storage={}){
+ const output=flow(action,parameters,(request,state,index)=>{
+  const [path,body,reply,setCookies]=steps[index];
+  assert.equal(new URL(request.url).pathname,`/eapi${path}`);
+  const {rnBundleName,rnBundleVersion,checkToken,header,e_r,...fields}=JSON.parse(request.body);
+  assert.deepEqual(fields,body);
+  assert.equal(rnBundleName,'find-account-back');
+  assert.equal(rnBundleVersion,'0.0.2');
+  assert.equal(checkToken,`guardian-proof-${index}`);
+  assert.equal(request.headers['X-antiCheatToken'],checkToken);
+  assert.equal(request.headers['x-appver'],mobileClient.appver);
+  for(const [name,value] of Object.entries(phoneSecurityCookies))assert(request.headers.Cookie.includes(`${name.toUpperCase()}=${value}`));
+  assert.equal(header,'{}');assert.equal(e_r,false);
+  return {status:200,body:typeof reply==='string'?reply:JSON.stringify(reply),setCookies};
+ },(effect,index)=>{
+  assert.equal(effect.type,'sdk.call');
+  const [,body]=steps[index],captcha=body.secureCaptcha===phoneCaptcha;
+  assert.equal(effect.parameters.name,captcha?'netease.accountCaptcha':'netease.securityHeaders');
+  assert.deepEqual(effect.parameters.arguments,{});
+  return {checkToken:`guardian-proof-${index}`,ydDeviceToken:'fixture-yidun-device',securityCookies:phoneSecurityCookies,...(captcha?{validate:phoneCaptcha}:{})};
+ },{...entropy,storage},frame=>{
+  const saved=JSON.stringify(frame.storage||{});
+  for(const privateValue of [oldPhone,newPhone,phoneCode,phoneCaptcha,'guardian-proof-',...Object.values(phoneSecurityCookies)])assert(!saved.includes(privateValue));
+ });
+ assert.equal(output.requests.length,steps.length);
+ return output;
+}
+function phoneBindingInvoke(action,parameters,storage){
+ return clone(plugin['feature.invoke']({feature:'security',action,parameters},{...entropy,storage}));
+}
+const phoneSafetyFields={yidunDeviceToken:'fixture-yidun-device',subBizType:'0',secureCaptcha:''};
+const startedBinding=phoneBindingCall('beginPhoneBinding',{},[
+ [phoneStatus,{},{code:200,data:{bind:false}}],
+ [phoneSafecheck,{...phoneSafetyFields,bizType:'bind_cellphone'},{code:200}]
+]);
+assert.deepEqual(startedBinding.result,{flowId:startedBinding.result.flowId,stage:'new',bound:false,maskedNumber:null});
+const phoneAttempt={flowId:startedBinding.result.flowId,phone:newPhone,countryCode};
+assert.equal(phoneBindingInvoke('submitPhoneBindingCode',{...phoneAttempt,code:phoneCode},startedBinding.storage).error,'VERIFICATION_REQUIRED');
+const expiredStorage={...startedBinding.storage,phoneBindingFlow:JSON.stringify({...JSON.parse(startedBinding.storage.phoneBindingFlow),expiresAt:0})};
+const expiredFlow=phoneBindingInvoke('sendPhoneBindingCode',phoneAttempt,expiredStorage);
+assert.deepEqual(expiredFlow.result,{stage:'expired',reason:'flowExpired'});
+assert.equal(expiredFlow.storage.phoneBindingFlow,undefined);
+assert.equal(expiredFlow.request,undefined);
+const sentBinding=phoneBindingCall('sendPhoneBindingCode',phoneAttempt,[
+ [phoneSms,{scene:'8',ctcode:countryCode,cellphone:newPhone},{code:200}]
+],startedBinding.storage);
+assert.deepEqual(sentBinding.result,{stage:'new',status:'sent',cooldownSeconds:60});
+assert.equal(phoneBindingInvoke('confirmPhoneBinding',{...phoneAttempt,code:phoneCode},sentBinding.storage).error,'VERIFICATION_REQUIRED');
+const bindFields={scene:'8',newTel:newPhone,countryCode,captcha:phoneCode};
+// Abandoned or failed verification must not consume a durable continuation slot.
+const pendingBindingContext={...entropy,storage:sentBinding.storage};
+for(let retry=0;retry<17;retry++){
+ const pending=phoneBindingInvoke('beginPhoneBinding',{},sentBinding.storage);
+ assert.equal(pending.storage,undefined);
+ assert.equal(pending.result.continuation.key,undefined);
+ assert.equal(pending.result.continuation.inline.store,undefined);
+}
+const submitBinding='submitPhoneBindingCode',bindingInput={...phoneAttempt,code:phoneCode};
+const pendingBinding=phoneBindingInvoke(submitBinding,bindingInput,sentBinding.storage);
+const resumeBinding=(state,effect)=>phoneBindingInvoke(submitBinding,{
+ ...bindingInput,$continuation:{state,effect,token:'host-bound-token'}
+},sentBinding.storage);
+const frame=pendingBinding.result.continuation;
+assert.deepEqual(resumeBinding(frame,{ok:false,code:'CANCELLED'}),{result:{status:'cancelled',code:'CANCELLED'}});
+assert.deepEqual(resumeBinding(frame,{ok:true,result:{}}),{error:'INVALID_RESPONSE'});
+assert.deepEqual(resumeBinding({...frame,key:'mixed'},{ok:true,result:security}),{error:'INVALID_RESPONSE'});
+assert.deepEqual(resumeBinding({...frame,inline:{...frame.inline,phoneBindingStep:'status'}},{ok:true,result:security}),{error:'INVALID_RESPONSE'});
+const bindingRequest=resumeBinding(frame,{ok:true,result:security});
+assert.equal(bindingRequest.request.errorResponse,true);
+for(const [response,code,diagnostic] of [
+ [{status:200,body:'{"code":500}',setCookies:['MUSIC_U=denied-replacement; Path=/']},'UNAVAILABLE',{reason:'api-error',apiCode:500}],
+ [{status:200,body:'{"code":400,"message":null,"msg":{}}'},'UNAVAILABLE',{reason:'api-error',apiCode:400}],
+ [{status:200,body:'{"code":401,"message":"Fixture session expired"}'},'AUTH_EXPIRED',{reason:'api-error',apiCode:401}],
+ [{status:200,body:'{"code":200,"data":{"replaceResult":"false"}}'},'INVALID_RESPONSE',{reason:'unrecognized-phone-replace-result',apiCode:200}],
+ [{status:0,error:'TIMEOUT'},'TIMEOUT'],
+ [{status:0,error:'NETWORK'},'NETWORK']
+]){
+ const failed=clone(plugin.onResponse('feature.invoke',response,clone(bindingRequest.state),pendingBindingContext));
+ assert.equal(failed.error,code);
+ assert.deepEqual(failed.diagnostic,diagnostic);
+ assert.equal(failed.storage,undefined);
+}
+for(const [body,message] of [
+ [{code:400,message:'  Fixture\u202E rejection  ',msg:'Unused fixture'},'Fixture  rejection'],
+ [{code:400,message:'\n',msg:'Fixture fallback'},'Fixture fallback'],
+ [{code:400,msg:'x'.repeat(239)+'\u{1F600}'},'x'.repeat(239)]
+]){
+ const rejection=clone(plugin.onResponse('feature.invoke',{
+  status:200,body:JSON.stringify(body),setCookies:['MUSIC_U=denied-replacement; Path=/']
+ },clone(bindingRequest.state),pendingBindingContext));
+ assert.deepEqual(rejection,{result:{stage:'rejected',message}});
+}
+const completedBinding=phoneBindingCall('submitPhoneBindingCode',{...phoneAttempt,code:phoneCode},[
+ [phoneReplace,bindFields,{code:200,data:{phoneCheckResult:{exist:-1}}},['MUSIC_U=unexpected-replacement; Path=/']]
+],sentBinding.storage);
+assert.deepEqual(completedBinding.result,{stage:'complete'});
+assert.equal(completedBinding.storage.phoneBindingFlow,undefined);
+assert.equal(completedBinding.storage.cookie,sentBinding.storage.cookie);
+
+const replaceSafetyFields={...phoneSafetyFields,bizType:'replace_cellphone'};
+const startReplacement=phoneBindingCall('beginPhoneBinding',{},[
+ [phoneStatus,{},{code:200,data:{bind:true,number:oldPhone}}],
+ [phoneSafecheck,replaceSafetyFields,{code:8821}],
+ [phoneSafecheck,{...replaceSafetyFields,secureCaptcha:phoneCaptcha},{code:8830}],
+ [phoneReplace+'/check',{},{code:200}]
+]);
+const flowId=startReplacement.result.flowId;
+assert.deepEqual(startReplacement.result,{flowId,stage:'old',bound:true,maskedNumber:'****8000'});
+const oldChallenge={flowId,phone:oldPhone,countryCode},newChallenge={flowId,phone:newPhone,countryCode};
+const sentOld=phoneBindingCall('sendPhoneBindingCode',oldChallenge,[
+ [phoneSms,{scene:'2',ctcode:countryCode,cellphone:oldPhone,type:'1'},{code:200}]
+],startReplacement.storage);
+assert.equal(phoneBindingInvoke('submitPhoneBindingCode',{...newChallenge,code:phoneCode},sentOld.storage).error,'VERIFICATION_REQUIRED');
+assert.equal(phoneBindingInvoke('submitPhoneBindingCode',{...oldChallenge,code:phoneCode},{...sentOld.storage,cookie:'MUSIC_U=different-account'}).error,'VERIFICATION_REQUIRED');
+const verifiedOld=phoneBindingCall('submitPhoneBindingCode',{...oldChallenge,code:phoneCode},[
+ [phoneReplace,{scene:'2',oldTel:oldPhone,oldcaptcha:phoneCode,oldCountryCode:countryCode},{code:200}]
+],sentOld.storage);
+assert.deepEqual(verifiedOld.result,{stage:'new'});
+const sentNew=phoneBindingCall('sendPhoneBindingCode',newChallenge,[
+ [phoneSms,{scene:'2',ctcode:countryCode,cellphone:newPhone},{code:200}]
+],verifiedOld.storage);
+const replaceFields={...bindFields,scene:'2'};
+const replacementInput={...newChallenge,code:phoneCode};
+const missingVerification={code:400,message:'验证信息为空'};
+const firstTimeBindingRejection=phoneBindingCall(submitBinding,bindingInput,[
+ [phoneReplace,bindFields,missingVerification]
+],sentBinding.storage);
+assert.deepEqual(firstTimeBindingRejection.result,{stage:'rejected',message:missingVerification.message});
+const startedWithoutOld=phoneBindingCall('beginPhoneBinding',{},[
+ [phoneStatus,{},{code:200,data:{bind:true}}],
+ [phoneSafecheck,replaceSafetyFields,{code:200}],
+ [phoneReplace+'/check',{},{code:200}]
+]);
+assert.equal(startedWithoutOld.result.stage,'new');
+const recoveryInput={...replacementInput,flowId:startedWithoutOld.result.flowId};
+const sentBeforeRecovery=phoneBindingCall('sendPhoneBindingCode',recoveryInput,[
+ [phoneSms,{scene:'2',ctcode:countryCode,cellphone:newPhone},{code:200}]
+],startedWithoutOld.storage);
+const requiresOld=phoneBindingCall(submitBinding,recoveryInput,[
+ [phoneReplace,replaceFields,missingVerification,['MUSIC_U=ignored-replacement; Path=/']]
+],sentBeforeRecovery.storage);
+assert.deepEqual(requiresOld.result,{stage:'old',reason:'missingVerification'});
+assert.equal(requiresOld.storage.cookie,sentBeforeRecovery.storage.cookie);
+const recoveryFlow=JSON.parse(requiresOld.storage.phoneBindingFlow);
+assert.equal(recoveryFlow.id,recoveryInput.flowId);
+assert.equal(recoveryFlow.phoneDigest,undefined);
+assert.equal(phoneBindingInvoke(submitBinding,recoveryInput,requiresOld.storage).error,'VERIFICATION_REQUIRED');
+const stillMissingVerification=phoneBindingCall(submitBinding,replacementInput,[
+ [phoneReplace,replaceFields,missingVerification]
+],sentNew.storage);
+assert.deepEqual(stillMissingVerification.result,{stage:'rejected',message:missingVerification.message});
+assert.equal(stillMissingVerification.storage.phoneBindingFlow,sentNew.storage.phoneBindingFlow);
+for(const reply of [
+ {code:200,data:{replaceResult:false,phoneCheckResult:{exist:0}}},
+ '{"code":200,"data":{"replaceResult":false,"phoneCheckResult":{"exist":9007199254740993}}}',
+ {code:200,data:{phoneCheckResult:{cellphone:'***8001',nickname:'Fixture account'}}}
+]){
+ const conflict=phoneBindingCall('submitPhoneBindingCode',replacementInput,[
+  [phoneReplace,replaceFields,reply]
+ ],sentNew.storage);
+ assert.deepEqual(conflict.result,{stage:'confirm',reason:'phoneInUse'});
+ assert.equal(conflict.storage.cookie,sentNew.storage.cookie);
+ const confirmed=phoneBindingCall('confirmPhoneBinding',replacementInput,[
+  [phoneReplace,{...replaceFields,confirm:'true'},{code:200,data:{replaceResult:true}}]
+ ],conflict.storage);
+ assert.deepEqual(confirmed.result,{stage:'complete'});
+ assert.equal(confirmed.storage.phoneBindingFlow,undefined);
+ assert.equal(confirmed.storage.cookie,sentNew.storage.cookie);
+}
+for(const data of [{replaceResult:1},{replaceResult:'true'},{phoneCheckResult:{exist:'-1'}}]){
+ const completed=phoneBindingCall('submitPhoneBindingCode',replacementInput,[
+  [phoneReplace,replaceFields,{code:200,data}]
+ ],sentNew.storage);
+ assert.deepEqual(completed.result,{stage:'complete'});
+ assert.equal(completed.storage.phoneBindingFlow,undefined);
+}
+const limitedReplacement=phoneBindingCall('beginPhoneBinding',{},[
+ [phoneStatus,{},{code:200,data:{bind:true}}],
+ [phoneSafecheck,replaceSafetyFields,{code:200}],
+ [phoneReplace+'/check',{},{code:8841}]
+]);
+assert.deepEqual(limitedReplacement.result,{stage:'blocked',reason:'recentLogin'});
+assert.equal(limitedReplacement.storage.phoneBindingFlow,undefined);
 // The source owns all request profiles; the SDK receives only encryption inputs.
 const webContext={...clone(anonymous),config:{cookie:'MUSIC_U=web-token; __csrf=web-csrf',sessionType:'web'}};
 const webWire=drive('playback.resolve',{trackId:'42',quality:'standard'},[publicAudio],webContext).requests[0];
 assert.deepEqual(Object.keys(webWire.sdkConfig).sort(),['mode','signingPath']);assert.equal(webWire.sdkConfig.signingPath,'/api/song/enhance/player/url/v1');
 assert.equal(JSON.parse(webWire.body).header.os,'pc');assert.equal(JSON.parse(webWire.body).header.MUSIC_U,'web-token');assert.equal(JSON.parse(webWire.body).e_r,false);assert(webWire.headers.Cookie.includes('os=pc'));assert(webWire.headers['User-Agent'].includes('NeteaseMusicDesktop/3.0.18.203152'));assert(!Object.keys(webWire.headers).some(key=>/^x-netease-/i.test(key)));
-const mobileContext={...clone(signed),config:{...signed.config,cookie:'MUSIC_U=mobile-token; MUSIC_A=mobile-a; __csrf=mobile-csrf',deviceId:'owned-device',sDeviceId:'owned-s-device',ursAppId:'owned-urs'}};
-const mobileWire=drive('playback.resolve',{trackId:'42',quality:'standard'},[publicAudio],mobileContext).requests[0];assert.equal(JSON.parse(mobileWire.body).header,'{}');assert.equal(mobileWire.headers['x-deviceId'],'owned-device');assert.equal(mobileWire.headers['x-sDeviceId'],'owned-s-device');assert.equal(mobileWire.headers['x-music-u'],'mobile-token');assert(mobileWire.headers.Cookie.includes('MUSIC_A=mobile-a'));assert(mobileWire.headers.Cookie.includes('__csrf=mobile-csrf'));assert(mobileWire.headers.Cookie.includes('resolution=1080x2400'));assert(mobileWire.headers['User-Agent'].includes('9.5.70.260818213343(9005070)'));assert(!Object.keys(mobileWire.sdkConfig).some(key=>/device|cookie|session/i.test(key)));
+const mobileContext={...clone(signed),config:{...signed.config,cookie:'MUSIC_U=mobile-token; MUSIC_A=mobile-a; __csrf=mobile-csrf; appver=old; versioncode=old; buildver=old; channel=old',deviceId:'owned-device',sDeviceId:'owned-s-device',ursAppId:'owned-urs'}};
+const mobileWire=drive('playback.resolve',{trackId:'42',quality:'standard'},[publicAudio],mobileContext).requests[0];assert.equal(JSON.parse(mobileWire.body).header,'{}');assert.equal(mobileWire.headers['x-deviceId'],'owned-device');assert.equal(mobileWire.headers['x-sDeviceId'],'owned-s-device');assert.equal(mobileWire.headers['x-music-u'],'mobile-token');assert(mobileWire.headers.Cookie.includes('MUSIC_A=mobile-a'));assert(mobileWire.headers.Cookie.includes('__csrf=mobile-csrf'));assert(mobileWire.headers.Cookie.includes('resolution=1080x2400'));assert(!Object.keys(mobileWire.sdkConfig).some(key=>/device|cookie|session/i.test(key)));
+assertMobileClientCookies(mobileWire.headers.Cookie);
+assert(!mobileWire.headers.Cookie.includes('=old'));
+assert.equal(mobileWire.headers['x-appver'],mobileClient.appver);
+assert.equal(mobileWire.headers['x-buildver'],mobileClient.buildver);
+assert.equal(mobileWire.headers['x-channel'],mobileClient.channel);
+assert(mobileWire.headers['User-Agent'].startsWith(mobileUserAgentPrefix));
 const weapiWire=drive('feature.invoke',{feature:'messages',action:'privateMessages',parameters:{userId:'9'}},[{code:200,msgs:[]}],mobileContext).requests[0];assert.match(weapiWire.sdkConfig.weapiKey,/^[A-Za-z0-9]{16}$/);assert.equal(weapiWire.headers.Referer,'https://music.163.com');assert(weapiWire.headers['User-Agent'].includes('Chrome/124.0.0.0'));
 assert.equal(password.result.authenticated,true);assert.equal(sms.result.authenticated,true);assert.equal(imported.result.authenticated,true);
 const verificationRequired=drive('feature.invoke',{feature:'security',action:'removeDevice',parameters:{key:'owned-device'}},[{code:401}]);assert.equal(verificationRequired.result.error,'VERIFICATION_REQUIRED');
@@ -693,6 +1004,9 @@ const historyReceiptMissing=flow('recordPlaybackStart',historyParameters,()=>({s
 const featureValue=(action,parameters,replies,context=signed)=>value('feature.invoke',{feature:Object.keys(manifest.features).find(key=>manifest.features[key].includes(action)),action,parameters},replies,context);
 const featureError=(action,parameters,replies,context=signed)=>drive('feature.invoke',{feature:Object.keys(manifest.features).find(key=>manifest.features[key].includes(action)),action,parameters},replies,context).result.error;
 const homeFirst=drive('feed.home',{},[{code:200,data:{blocks:[heroBlock],hasMore:true,cursor:1,blockCodeOrderList:'["PAGE_RECOMMEND_RADAR"]',callbackParameters:'callback-state'}}]);assert.equal(homeFirst.result.result.hasMore,true);const homeBody=JSON.parse(homeFirst.requests[0].body);assert.equal(homeBody.pageCode,'HOME_RECOMMEND_PAGE');assert.equal(homeBody.clientCacheBlockCode,'[]');assert.equal(homeBody.isFirstScreen,'true');assert.equal(JSON.parse(homeBody.extJson).firstRequestPerLaunch,true);assert.equal(homeBody.header,'{}');
+const homeAd=JSON.parse(homeBody.adExtJson);
+assert.equal(homeAd.newAgent,homeFirst.requests[0].headers['User-Agent']);
+assert.equal(homeAd.useragent,homeAd.newAgent);
 const radarBlock={positionCode:'PAGE_RECOMMEND_RADAR',dslData:{template:{blockResource:{title:'Radar',blockResource:[cardResource('playList','99')]}}}};
 const homeSecond=drive('feed.home',{cursor:homeFirst.result.result.nextCursor,offset:30},[{code:200,data:{blocks:[heroBlock,radarBlock],hasMore:false,cursor:2}}]);assert.deepEqual(homeSecond.result.result.sections.map(section=>section.id),['PAGE_RECOMMEND_RADAR']);assert.equal(homeSecond.result.result.hasMore,false);const continuedHomeBody=JSON.parse(homeSecond.requests[0].body);assert.equal(continuedHomeBody.cursor,'1');assert.equal(continuedHomeBody.blockCodeOrderList,'["PAGE_RECOMMEND_RADAR"]');assert.deepEqual(JSON.parse(continuedHomeBody.loadedPositionCodes),['PAGE_RECOMMEND_DAILY_RECOMMEND']);assert.equal(continuedHomeBody.callbackParameters,'callback-state');assert.equal(continuedHomeBody.isFirstScreen,'false');assert.equal(JSON.parse(continuedHomeBody.extJson).refreshAction,'loadMore');
 assert.equal(drive('feed.home',{},[{code:200,data:{blocks:[],hasMore:true,cursor:1}}]).result.error,'INVALID_RESPONSE');assert.equal(drive('feed.home',{cursor:homeFirst.result.result.nextCursor},[{code:200,data:{blocks:[],hasMore:true,cursor:1,blockCodeOrderList:['PAGE_RECOMMEND_RADAR']}}]).result.error,'INVALID_RESPONSE');

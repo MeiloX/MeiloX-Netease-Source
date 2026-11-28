@@ -41,26 +41,59 @@ function responseHeader(response,name){const value=Object.entries(object(respons
 function freshCookie(response,name){let result=null;for(const line of array(response.setCookies)){if(typeof line!=='string'||/[\r\n]/.test(line))continue;const pair=line.split(';',1)[0],at=pair.indexOf('=');if(at>0&&pair.slice(0,at).trim().toLowerCase()===name.toLowerCase()){const value=pair.slice(at+1);result=value&&!/max-age=0\b/i.test(line)?value:null;}}return result;}
 function commitMobileCookies(response,state,context){const musicU=freshCookie(response,'MUSIC_U'),csrf=freshCookie(response,'__csrf')||state.loginCsrf,musicA=freshCookie(response,'MUSIC_A');if(!musicU||!csrf)problem('AUTH_REQUIRED');const cookies=new Map();for(const part of cookie(context,state.store).split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0&&!['MUSIC_U','MUSIC_A','__csrf'].includes(pair.slice(0,at)))cookies.set(pair.slice(0,at),pair.slice(at+1));}cookies.set('MUSIC_U',musicU);if(musicA)cookies.set('MUSIC_A',musicA);cookies.set('__csrf',csrf);state.store.cookie=[...cookies].map(([key,value])=>key+'='+value).join('; ');state.store.csrf=csrf;state.store.musicA=musicA||'';state.store.refreshToken=responseHeader(response,'x-refresh-token');}
 /** Pending executions are independent; only expired plans may be reclaimed. */
-function persistPlan(prefix,context,state,extra={}){
- const store=state.store,now=Date.now(),readOnly=context.readOnlyStorage===true;
- const sequence=readOnly?0:integer(store.pendingSequence,0,0,Number.MAX_SAFE_INTEGER),nonce=secureHex(context,3)+'_'+sequence,copy={...state,...extra,nonce,expiresAt:now+300000};delete copy.store;
- if(readOnly)return {nonce,inline:copy};
+function persistPlan(prefix,context,state,extra={},inline=context.readOnlyStorage===true){
+ const store=state.store,now=Date.now();
+ const sequence=inline?0:integer(store.pendingSequence,0,0,Number.MAX_SAFE_INTEGER),nonce=secureHex(context,3)+'_'+sequence,copy={...state,...extra,nonce,expiresAt:now+300000};delete copy.store;
+ if(inline)return {nonce,inline:copy};
  for(const [key,value]of Object.entries(store)){if(!key.startsWith('pending:'))continue;let plan;try{plan=parseJSON(value);}catch(_){continue;}if(typeof plan.expiresAt==='number'&&plan.expiresAt<=now)delete store[key];}
  const key=prefix+nonce,serialized=JSON.stringify(copy);if(Object.keys(store).filter(key=>key.startsWith('pending:')).length>=16||utf8Bytes(JSON.stringify({...store,[key]:serialized})).length>60000)problem('UNAVAILABLE');if(has(store,key))problem('UNAVAILABLE');store.pendingSequence=String(sequence===Number.MAX_SAFE_INTEGER?0:sequence+1);store[key]=serialized;return {key,nonce};
 }
-function pendingKey(continuation,prefix){const key=continuation?.state?.key,nonce=continuation?.state?.nonce;if(typeof key!=='string'||typeof nonce!=='string'||!/^[a-f0-9]{32}_[0-9]{1,16}$/.test(nonce)||key!==prefix+nonce)problem('INVALID_RESPONSE');return key;}
+function pendingPlanKey(prefix,nonce){
+ return typeof nonce==='string'&&/^[a-f0-9]{32}_[0-9]{1,16}$/.test(nonce)?prefix+nonce:null;
+}
+function pendingKey(continuation,prefix){
+ const key=pendingPlanKey(prefix,continuation?.state?.nonce);
+ if(!key||key!==continuation?.state?.key)problem('INVALID_RESPONSE');
+ return key;
+}
+function failedFeaturePlanStorage(context,params,nonce,expectedKey){
+ if(context.readOnlyStorage===true||!params)return null;
+ const key=pendingPlanKey(planKey(params.feature,params.action),nonce);
+ if(!key||(expectedKey!==undefined&&key!==expectedKey))return null;
+ const saved=parseJson(context.storage?.[key],null);
+ if(!saved||saved.nonce!==nonce||saved.params?.feature!==params.feature||saved.params?.action!==params.action)return null;
+ // Only remove the consumed plan. A failed operation may have staged unrelated storage changes.
+ const storage=newStore(context);
+ delete storage[key];
+ return storage;
+}
 /** Immutable reads keep continuations in their host-owned invocation instead of durable storage. */
-function continuationState(context,continuation,prefix){
- if(context.readOnlyStorage===true){const frame=object(continuation.state),state=object(frame.inline);if(!frame.inline||typeof frame.nonce!=='string'||!/^[a-f0-9]{32}_[0-9]{1,16}$/.test(frame.nonce)||state.nonce!==frame.nonce||has(state,'store')||!Number.isSafeInteger(state.expiresAt))problem('INVALID_RESPONSE');return {...state,store:newStore(context)};}
+function continuationState(context,continuation,prefix,inline=context.readOnlyStorage===true){
+ if(inline){const frame=object(continuation.state),state=object(frame.inline);if(!frame.inline||has(frame,'key')||!pendingPlanKey(prefix,frame.nonce)||state.nonce!==frame.nonce||has(state,'store')||!Number.isSafeInteger(state.expiresAt))problem('INVALID_RESPONSE');return {...state,store:newStore(context)};}
  const key=pendingKey(continuation,prefix);let state;try{state=parseJSON(String(context.storage?.[key]||''));}catch(_){problem('INVALID_RESPONSE');}state.store=newStore(context);delete state.store[key];return state;
 }
 function done(result,state,context){if(context.readOnlyStorage===true)return {result};const store=state&&state.store?state.store:newStore(context);return {result,storage:store};}
-const DESKTOP_PROFILE={os:'pc',osver:'Microsoft-Windows-10-Professional-build-22631-64bit',appver:'3.0.18.203152',channel:'netease',versioncode:'6006066',mobilename:'Mi+A3',buildver:'1768990079',resolution:'2268x1080',ua:'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152'};
+const MOBILE_PROFILE={
+ os:'android',
+ appver:'9.6.36',
+ versioncode:'9006036',
+ buildver:'261125145047',
+ channel:'netease',
+ packageType:'release'
+};
+const DESKTOP_PROFILE={os:'pc',osver:'Microsoft-Windows-10-Professional-build-22631-64bit',appver:'3.0.18.203152',channel:'netease',versioncode:'6006066',mobilename:'Mi+A3',buildver:'1768990079',packageType:'release',resolution:'2268x1080',ua:'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152'};
 const DESKTOP_URS_APPID='F2219AE9D7828A7D73E2006D000C61031D196A37DB497E3885B8298504867886B6F0E44087D61EFC06BE92279CD6EEC6';
 const DESKTOP_NMDI='Q1NKTQkBDAAMIEF4coQMHcb6TLA7AAAAciOiJ%2F%2FOO4VQ7m%2FLvLJ1pD9CIsJP5mfzI4SusB%2BaNScGLpThEYBcPxGzj0pL5hLdZ7LqB2UVULdYgc0%3D';
 const DESKTOP_CSRF='40ab38f0a305fc4c7ff68e636bcf34aa';
 const LEGACY_CHECK_TOKEN='9ca17ae2e6ffcda170e2e6ee8af14fbabdb988f225b3868eb2c15a879b9a83d274a790ac8ff54a97b889d5d42af0feaec3b92af58cff99c470a7eafd88f75e839a9ea7c14e909da883e83fb692a3abdb6b92adee9e';
-function mobileProfile(context){const device=object(context.device),osver=text(device.osVersion||'Android',1000),model=text(device.model||'Android',1000),buildId=text(device.buildId||'',1000);return {os:'android',osver,appver:'9.5.70',channel:'xiaomi',versioncode:'9005070',mobilename:model.replace(/ /g,'+'),buildver:'260818213343',resolution:text(device.resolution||'2268x1080',100),ua:'NeteaseMusic/9.5.70.260818213343(9005070);Dalvik/2.1.0 (Linux; U; Android '+osver+'; '+model+' Build/'+buildId+')'};}
+function mobileUserAgent(osVersion,model,buildId){
+ const {appver,buildver,versioncode}=MOBILE_PROFILE;
+ return `NeteaseMusic/${appver}.${buildver}(${versioncode});Dalvik/2.1.0 (Linux; U; Android ${osVersion}; ${model} Build/${buildId})`;
+}
+function mobileProfile(context){
+ const device=object(context.device),osver=text(device.osVersion||'Android',1000),model=text(device.model||'Android',1000),buildId=text(device.buildId||'',1000);
+ return {...MOBILE_PROFILE,osver,mobilename:model.replace(/ /g,'+'),resolution:text(device.resolution||'2268x1080',100),ua:mobileUserAgent(osver,model,buildId)};
+}
 function wireIdentity(context,store){
  let value;try{value=JSON.parse(store.wireIdentity||'null');}catch(_){}
  if(!value||typeof value.nuid!=='string'){
@@ -82,7 +115,7 @@ function wireRequest(path,body,context,store,mode,extra){
  const signingPath=path.split('?',1)[0].replace(/^\/(?:weapi|eapi)\//,'/api/'),android=mode==='eapi'&&(mobile||hint['X-Netease-Eapi-Profile']==='android'||['/login/qrcode/server/login','/login/cellphone','/middle/device-info/get','/bsr/sk/get'].some(suffix=>signingPath.endsWith(suffix))),history=mode==='eapi'&&hint['X-Netease-Eapi-Profile']==='playback-history',profile=mode==='eapi'&&!android?DESKTOP_PROFILE:mobileProfile(context);
  const deviceId=text(fields.deviceId||context.device?.installationId||('source-'+identity.nuid),8192),sDeviceId=text(fields.sDeviceId,8192),musicU=withoutAccount?'':token(sourceCookie,'MUSIC_U'),musicA=withoutAccount||!mobile?'':token(sourceCookie,'MUSIC_A')||text(fields.musicA,16000),csrf=android?(withoutAccount||!mobile?identity.csrf:token(sourceCookie,'__csrf')||text(fields.csrf)||identity.csrf):DESKTOP_CSRF,requiresCheck=hint['X-Netease-Check-Token']==='true'||has(body,'checkToken'),antiCheat=text(hint['X-Netease-Anti-Cheat-Token']||body.checkToken||LEGACY_CHECK_TOKEN,16000),requestId=Date.now()+'_'+String(parseInt(secureHex(context,5).slice(0,4),16)%1000).padStart(4,'0');
  const header={osver:profile.osver,deviceId,os:hint['X-Netease-Cookie-OS']||profile.os,appver:profile.appver,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,__csrf:csrf,channel:profile.channel,requestId,...(musicU?{MUSIC_U:musicU}:{}),...(musicA?{MUSIC_A:musicA}:{})};
- const cookies={};for(const part of sourceCookie.split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0)cookies[pair.slice(0,at)]=pair.slice(at+1);}Object.assign(cookies,{os:header.os,appver:profile.appver,osver:profile.osver,channel:profile.channel,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,deviceId,...(sDeviceId?{sDeviceId}:{}),brand:text(context.device?.brand||'Android'),packageType:'release',ntes_kaola_ad:'1',_ntes_nuid:identity.nuid,WNMCID:identity.wnmcid,WEVNSM:'1.0.0',__csrf:csrf});
+ const cookies={};for(const part of sourceCookie.split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0)cookies[pair.slice(0,at)]=pair.slice(at+1);}Object.assign(cookies,{os:header.os,appver:profile.appver,osver:profile.osver,channel:profile.channel,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,deviceId,...(sDeviceId?{sDeviceId}:{}),brand:text(context.device?.brand||'Android'),packageType:profile.packageType,ntes_kaola_ad:'1',_ntes_nuid:identity.nuid,WNMCID:identity.wnmcid,WEVNSM:'1.0.0',__csrf:csrf});
  if(android){const ursAppId=hint['X-Netease-URS-App-Id']||fields.ursAppId;if(ursAppId)cookies.URS_APPID=String(ursAppId);cookies.EVNSM='1.0.0';for(const key of ['NMCID','NMDI','NMTID'])if(hint['X-Netease-'+key])cookies[key]=hint['X-Netease-'+key];}else Object.assign(cookies,{URS_APPID:DESKTOP_URS_APPID,NMDI:DESKTOP_NMDI,NMTID:identity.nmtid});
  if(musicU)cookies.MUSIC_U=musicU;else delete cookies.MUSIC_U;if(musicA)cookies.MUSIC_A=musicA;else delete cookies.MUSIC_A;
  const eapiHeader={...header,...(requiresCheck&&!android?{'X-antiCheatToken':antiCheat}:{})},headerCookie=mode==='eapi'&&((history||signingPath.endsWith('/feedback/weblog'))?!android:['/api/playlist/subscribe','/api/playlist/unsubscribe'].includes(signingPath));
@@ -111,14 +144,20 @@ function parseJSON(serialized){
  if(!chunks.length)return JSON.parse(serialized);
  chunks.push(serialized.slice(copied));return JSON.parse(chunks.join(''));
 }
-function parseResponse(response,state,context,allow=[]){
- mergeCookies(state.store,response,context);
+function parseResponseEnvelope(response){
  if(integer(response.status,0,0,599)<200||integer(response.status,0,0,599)>=300)problem(response.status===401||response.status===403?'AUTH_EXPIRED':'NETWORK');
  let body;try{body=typeof response.body==='string'?parseJSON(response.body):response.body;}catch(_){problem('INVALID_RESPONSE','invalid-json');}
  if(!body||typeof body!=='object'||Array.isArray(body))problem('INVALID_RESPONSE','invalid-envelope');
  if(body.code==null||!Number.isInteger(Number(body.code)))problem('INVALID_RESPONSE',body.code==null?'missing-api-code':'invalid-api-code');
- const code=Number(body.code);
+ return body;
+}
+function requireResponseCode(code,allow){
  if((code<200||code>=300)&&!allow.includes(code))problem(code===301||code===401||code===403?'AUTH_EXPIRED':code===404?'NOT_FOUND':'UNAVAILABLE','api-error',code);
+}
+function parseResponse(response,state,context,allow=[]){
+ mergeCookies(state.store,response,context);
+ const body=parseResponseEnvelope(response);
+ requireResponseCode(Number(body.code),allow);
  return body;
 }
 function page(items,params,total,more){const start=offset(params),size=limit(params);const values=items.slice(0,size);const next=start+values.length;const hasMore=!!more&&values.length>0||Number.isFinite(total)&&next<total&&values.length>0;return {items:values,hasMore,nextCursor:hasMore?String(next):null};}

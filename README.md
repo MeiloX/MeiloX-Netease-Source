@@ -41,6 +41,8 @@ As in the official TV/Watch parser, missing or empty `songIds` can use the serve
 
 ## Account configuration
 
+Version 0.1.20 requires a MeiloX host that recognizes `netease.accountCaptcha`. Keep 0.1.19 installed on earlier hosts. The matching MeiloX app ships the pinned source for the native phone-binding flow. Independently imported sources use the in-app web page for phone binding.
+
 Use the source account page to sign in with a browser, a Music QR code, a mobile password, or a mobile SMS challenge. A host supporting the declared interactive effects is required. Mobile challenges, captcha, outgoing SMS composition, device registration, and PC authorization remain separate verified steps. Cancelling a step never produces a successful login.
 
 Manual configuration also accepts either the complete Cookie header from your own signed-in NetEase Music browser session or only the value of its `MUSIC_U` cookie. Select `web` for a browser session and `mobile` for a mobile session. `MUSIC_A` alone is an anonymous session. Device and URS fields are advanced migration fields; ordinary sign-in initializes private source identity automatically.

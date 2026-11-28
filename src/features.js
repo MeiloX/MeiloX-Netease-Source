@@ -7,7 +7,7 @@ const FEATURES={
  account:['accountProfile','accountDetail','accountPlaylists','accountConnections','setArtistFollowed'],
  podcasts:['podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','setPodcastSubscribed','search'],
  discovery:['searchCategories','searchDiscovery','dailySongs','homePlayback','personalRadio','cloudShuffle','shuffleInput','shufflePolicy','privateFmModes','intelligence','topLists','playlistCategories','searchSuggestions','searchHot'],
- security:['summary','musician','phoneBinding','devices','authorizations','removeDevice','revokeAuthorization','sendDeviceVerificationCode','bindings','protection'],
+ security:['summary','musician','phoneBinding','beginPhoneBinding','sendPhoneBindingCode','submitPhoneBindingCode','confirmPhoneBinding','devices','authorizations','removeDevice','revokeAuthorization','sendDeviceVerificationCode','bindings','protection'],
  cloud:['cloudSongs','deleteCloudSong','uploadCloudSong'],
  stats:['userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs'],
  history:['recordPlaybackStart','recordPlaybackDuration'],
@@ -40,6 +40,176 @@ function alternateVersionTrack(body,trackId){
 function togetherPlayback(data){const playlist=object(data.playlist),mode=text(playlist.playMode),random=/RANDOM|SHUFFLE/i.test(mode),songs=array(object(playlist[random?'randomList':'displayList']).result).map(value=>identifier(value)).filter(Boolean),command=object(data.playCommand),play=text(command.playStatus).toUpperCase(),type=text(command.commandType).toUpperCase();return {songIds:[...new Set(songs)],playMode:mode||null,command:Object.keys(command).length?{commandType:type||null,targetSongId:identifier(command.targetSongId),formerSongId:identifier(command.formerSongId),progressMs:integer(command.progress,0,0,Number.MAX_SAFE_INTEGER),isPlaying:['PLAY','PLAYING'].includes(play)?true:['PAUSE','PAUSED'].includes(play)?false:['PLAY','GOTO','NEXT','PREV'].includes(type)?true:type==='PAUSE'?false:null,clientSequence:integer(command.clientSeq,0,0,Number.MAX_SAFE_INTEGER),serverSequence:integer(command.serverSeq,0,0,Number.MAX_SAFE_INTEGER)}:null};}
 const READ_FALLBACK=new Set(['privateConversations','privateMessages','messageContacts','listenTogetherStatus','accountDetail','accountPlaylists','accountConnections','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','cloudSongs','userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs']);
 function featureRequest(path,fields,context,state,mode='weapi',step='feature'){return request(path,fields,context,{...state,step,mode,wirePath:path,wireFields:fields},mode);}
+
+const PHONE_BINDING_ACTIONS=new Set(['beginPhoneBinding','sendPhoneBindingCode','submitPhoneBindingCode','confirmPhoneBinding']);
+const PHONE_BINDING_RISK={8810:'unsafeEnvironment',8820:'unsupportedClient',8821:'captchaRequired'};
+const PHONE_REPLACEMENT_LIMIT={8840:'frequencyLimit',8841:'recentLogin'};
+const PHONE_REPLACEMENT_SCENE=2;
+function phoneBindingOwner(context,state){
+ const session=authKey(context,state.store);
+ if(!session)problem('AUTH_REQUIRED');
+ return md5(session);
+}
+function savePhoneBindingFlow(state,flow){
+ state.store.phoneBindingFlow=JSON.stringify({...flow,expiresAt:Date.now()+300000});
+}
+function phoneBindingInput(context,state,parameters){
+ const flow=object(parseJson(state.store.phoneBindingFlow,null)),action=state.params.action;
+ if(flow.id!==parameters.flowId||flow.owner!==phoneBindingOwner(context,state)||!Number.isSafeInteger(flow.expiresAt))problem('VERIFICATION_REQUIRED');
+ if(flow.expiresAt<=Date.now())return null;
+ const expectedConfirmation=action==='confirmPhoneBinding';
+ if(expectedConfirmation?flow.stage!=='confirm':!['old','new'].includes(flow.stage))problem('VERIFICATION_REQUIRED');
+ const {phone,countryCode}=normalizePhone(parameters),phoneDigest=md5(flow.id+':'+countryCode+':'+phone);
+ if(action==='sendPhoneBindingCode')return {flow,phone,countryCode,phoneDigest};
+ if(flow.phoneDigest!==phoneDigest)problem('VERIFICATION_REQUIRED');
+ const code=String(parameters.code??'');
+ if(!/^[0-9]{4,8}$/.test(code))problem('INVALID_RESPONSE');
+ return {flow,phone,countryCode,code,phoneDigest};
+}
+function phoneBindingExpired(context,state){
+ delete state.store.phoneBindingFlow;
+ return done({stage:'expired',reason:'flowExpired'},state,context);
+}
+function phoneBindingProof(context,state,phoneBindingStep){
+ const {feature,action}=state.params;
+ const name=phoneBindingStep==='safecheck'&&state.phoneBindingCaptchaAttempted?'netease.accountCaptcha':'netease.securityHeaders';
+ const continuation=persistPlan(planKey(feature,action),context,
+  {...state,phoneBindingStep,params:{feature,action,parameters:{}}},{phase:'phoneBindingSecurity'},true);
+ // The executor owns this frame and the original user input until the effect completes.
+ return {result:{hostEffect:{type:'sdk.call',parameters:{name,arguments:{}}},continuation}};
+}
+function startPhoneBinding(context,state){
+ const {action,parameters}=state.params,phoneBindingOwnerDigest=phoneBindingOwner(context,state);
+ if(action==='beginPhoneBinding')return phoneBindingProof(context,{...state,phoneBindingOwnerDigest,phoneBindingId:secureHex(context)},'status');
+ if(!phoneBindingInput(context,state,parameters))return phoneBindingExpired(context,state);
+ return phoneBindingProof(context,{...state,phoneBindingOwnerDigest},action==='sendPhoneBindingCode'?'send':'submit');
+}
+function resumePhoneBindingSecurity(context,state,result,parameters){
+ if(phoneBindingOwner(context,state)!==state.phoneBindingOwnerDigest)problem('AUTH_EXPIRED');
+ const proof=object(result),checkToken=nonempty(proof.checkToken,16000);
+ let path,fields;
+ switch(state.phoneBindingStep){
+  case 'status':
+   path='/api/user/binding/cellphone';fields={};break;
+  case 'safecheck':
+   path='/api/user/bindorunbind/safecheck';
+   fields={
+    yidunDeviceToken:nonempty(proof.ydDeviceToken,16000),
+    bizType:state.phoneBindingBound?'replace_cellphone':'bind_cellphone',
+    subBizType:'0',
+    secureCaptcha:state.phoneBindingCaptchaAttempted?nonempty(proof.validate,16000):''
+   };
+   break;
+  case 'replaceCheck':
+   path='/api/feedback/account/cellphone/replace/check';fields={};break;
+  case 'send':
+  case 'submit':{
+   const input=phoneBindingInput(context,state,parameters);
+   if(!input)return phoneBindingExpired(context,state);
+   const {flow,phone,countryCode,code,phoneDigest}=input;
+   state.phoneBindingFlow=flow;
+   state.phoneBindingPhoneDigest=phoneDigest;
+   // The Android bridge converts POST form values to strings before EAPI encryption.
+   const scene=String(flow.scene);
+   if(state.phoneBindingStep==='send'){
+    path='/api/middle/captcha/sent/v1';
+    fields={scene,ctcode:countryCode,cellphone:phone,...(flow.stage==='old'?{type:'1'}:{})};
+   }else{
+    path='/api/feedback/account/cellphone/replace';
+    fields=flow.stage==='old'?{scene,oldTel:phone,oldcaptcha:code,oldCountryCode:countryCode}:
+     {scene,newTel:phone,countryCode,captcha:code,...(flow.stage==='confirm'?{confirm:'true'}:{})};
+   }
+   break;
+  }
+  default:problem('INVALID_RESPONSE');
+ }
+ const cookies=object(proof.securityCookies);
+ return request(path,{...fields,rnBundleName:'find-account-back',rnBundleVersion:'0.0.2',checkToken},context,state,'eapi',
+  {headers:{'X-Netease-Eapi-Profile':'android','X-Netease-NMCID':text(cookies.nmcid),'X-Netease-NMDI':text(cookies.nmdi),
+   'X-Netease-NMTID':text(cookies.nmtid)},errorResponse:true});
+}
+function phoneBindingReady(context,state,stage){
+ const flow={
+  id:state.phoneBindingId,owner:state.phoneBindingOwnerDigest,stage,
+  scene:state.phoneBindingBound?PHONE_REPLACEMENT_SCENE:8
+ };
+ savePhoneBindingFlow(state,flow);
+ return done({flowId:flow.id,stage,bound:state.phoneBindingBound,maskedNumber:state.phoneBindingMaskedNumber},state,context);
+}
+function phoneBindingErrorMessage(body){
+ for(const value of [body.message,body.msg]){
+  if(typeof value!=='string')continue;
+  const message=value.replace(/[\p{Cc}\p{Cf}]+/gu,' ').trim().slice(0,240).replace(/[\uD800-\uDBFF]$/,'').trimEnd();
+  if(message)return message;
+ }
+ return '';
+}
+function respondPhoneBinding(response,state,context){
+ const step=state.phoneBindingStep,flow=state.phoneBindingFlow;
+ if(response.status===0&&response.error)problem(response.error==='TIMEOUT'?'TIMEOUT':response.error==='NETWORK'?'NETWORK':'INVALID_RESPONSE');
+ const recognized=step==='safecheck'?[8810,8820,8821,8830]:step==='replaceCheck'?[8840,8841]:[];
+ const body=parseResponseEnvelope(response);
+ const code=Number(body.code),data=object(body.data??body);
+ if(code!==200&&(step==='send'||step==='submit')&&![301,401,403].includes(code)){
+  const message=phoneBindingErrorMessage(body);
+  if(step==='submit'&&flow.stage==='new'&&flow.scene===PHONE_REPLACEMENT_SCENE&&!flow.oldPhoneVerified&&
+     code===400&&message==='验证信息为空'){
+   savePhoneBindingFlow(state,{...flow,stage:'old',phoneDigest:undefined});
+   return done({stage:'old',reason:'missingVerification'},state,context);
+  }
+  if(message)return {result:{stage:'rejected',message}};
+ }
+ requireResponseCode(code,recognized);
+ if(code!==200&&!recognized.includes(code))problem('INVALID_RESPONSE');
+ switch(step){
+  case 'status':{
+   if(typeof data.bind!=='boolean')problem('INVALID_RESPONSE');
+   state.phoneBindingBound=data.bind;
+   const number=text(data.number,32);
+   state.phoneBindingMaskedNumber=/^[+\d* -]{5,32}$/.test(number)?
+    number.includes('*')?number:'****'+number.replace(/\D/g,'').slice(-4):null;
+   return phoneBindingProof(context,state,'safecheck');
+  }
+  case 'safecheck':
+   if(code===8821&&!state.phoneBindingCaptchaAttempted){
+    return phoneBindingProof(context,{...state,phoneBindingCaptchaAttempted:true},'safecheck');
+   }
+   if(has(PHONE_BINDING_RISK,code))return done({stage:'blocked',reason:PHONE_BINDING_RISK[code]},state,context);
+   if(state.phoneBindingBound)return phoneBindingProof(context,{...state,phoneBindingNeedsOld:code===8830},'replaceCheck');
+   if(code!==200)problem('VERIFICATION_REQUIRED');
+   return phoneBindingReady(context,state,'new');
+  case 'replaceCheck':
+   if(has(PHONE_REPLACEMENT_LIMIT,code))return done({stage:'blocked',reason:PHONE_REPLACEMENT_LIMIT[code]},state,context);
+   return phoneBindingReady(context,state,state.phoneBindingNeedsOld?'old':'new');
+  case 'send':
+   savePhoneBindingFlow(state,{...flow,phoneDigest:state.phoneBindingPhoneDigest});
+   return done({stage:flow.stage,status:'sent',cooldownSeconds:60},state,context);
+  case 'submit':{
+   if(flow.stage==='old'){
+    savePhoneBindingFlow(state,{...flow,stage:'new',oldPhoneVerified:true,phoneDigest:undefined});
+    return done({stage:'new'},state,context);
+   }
+   const phoneCheck=object(data.phoneCheckResult),exist=phoneCheck.exist;
+   if([true,1,'true','1'].includes(data.replaceResult)||exist===-1||exist==='-1'){
+    delete state.store.phoneBindingFlow;
+    return done({stage:'complete'},state,context);
+   }
+   // Large numeric account IDs are preserved as strings by parseJSON.
+   const existingAccount=Number.isSafeInteger(exist)&&exist>=0||
+    typeof exist==='string'&&/^(?:0|[1-9][0-9]{0,18})$/.test(exist);
+   // NetEase also renders conflict details from the returned phone and account name.
+   const conflictDetails=typeof phoneCheck.cellphone==='string'&&/^[+\d* -]{5,32}$/.test(phoneCheck.cellphone)&&
+    typeof phoneCheck.nickname==='string'&&phoneCheck.nickname.trim().length>0;
+   if(flow.stage==='new'&&(existingAccount||conflictDetails)){
+    savePhoneBindingFlow(state,{...flow,stage:'confirm'});
+    return done({stage:'confirm',reason:'phoneInUse'},state,context);
+   }
+   problem('INVALID_RESPONSE','unrecognized-phone-replace-result',code);
+  }
+  default:problem('INVALID_RESPONSE');
+ }
+}
+
 function cloudShuffleRequest(playlistId,context,state,route='native'){
  const p=state.params.parameters,path='/api/playlist/random/list/get',fields={playlistId:id(playlistId),songId:id(p.songId)},alg=text(p.alg,1000);
  if(route==='native'||alg)fields.alg=alg;
@@ -83,6 +253,7 @@ function startFeature(params,context,state){
  if(action==='logout'){s.store={cookie:''};return done(true,s,context);}
  if(!['match','podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','search','searchDiscovery','topLists','playlistCategories','searchSuggestions','searchHot','qrKey','qrStatus','requestMobileSmsCode','loginWithMobileSms','comments','floorComments','songWiki','accountDetail','accountPlaylists','accountConnections','userPlayRecords','shareLink'].includes(action))accountRequired(context,s.store);
  if(action==='summary')return startSecuritySummary(context,s);
+ if(PHONE_BINDING_ACTIONS.has(action))return startPhoneBinding(context,s);
  if(['recordPlaybackStart','recordPlaybackDuration'].includes(action))return beginHistory(context,s);
  if(action==='musician')return hostEffect(context,s,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'musicianSecurity');
  const send=(path,fields={},mode='weapi')=>featureRequest(path,fields,context,s,mode);
@@ -172,6 +343,7 @@ function startFeature(params,context,state){
 }
 function respondFeature(response,state,context){
  const f=state.params,p=f.parameters,action=f.action;
+ if(state.phoneBindingStep)return respondPhoneBinding(response,state,context);
  if(state.step==='songWikiTrackDetails'){
   let body;
   try{body=parseResponse(response,state,context);}
