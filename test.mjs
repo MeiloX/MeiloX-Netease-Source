@@ -1019,6 +1019,39 @@ const bindings=featureValue('bindings',{userId:'7'},[{code:200,bindings:[{type:5
 const cloudPageFixture=featureValue('cloudSongs',{offset:200},[{code:200,count:204,size:42,maxSize:99,hasMore:true,data:[{songId:1,songName:'First',simpleSong:{...alternateOrigin,id:1}},null,{}, {songId:2,songName:'Second',simpleSong:alternateOrigin}]}]);assert.deepEqual(cloudPageFixture.songs.map(song=>song.id),['1','2']);assert.deepEqual(cloudPageFixture.songs.map(song=>song.hasAlternateVersion),[undefined,undefined]);assert.equal(cloudPageFixture.nextOffset,204);assert.equal(cloudPageFixture.usedSize,42);assert.equal(cloudPageFixture.hasMore,true);assert.equal(featureError('cloudSongs',{offset:200},[{code:200,data:[],hasMore:true}]),'INVALID_RESPONSE');
 const programRows=featureValue('podcastPrograms',{id:'70',offset:10},[{code:200,count:14,programs:[{id:10},null,{}, {id:11}]}]);assert.deepEqual(programRows.programs.map(program=>program.id),['10','11']);assert.equal(programRows.fetchedCount,4);assert.equal(programRows.hasMore,false);
 const subscriptionRows=featureValue('subscribedPodcasts',{},[{code:200,total:10,djRadios:[{id:1},null,{}, {id:0}]}]);assert.equal(subscriptionRows.fetchedCount,4);assert.equal(subscriptionRows.hasMore,true);assert.deepEqual(subscriptionRows.podcasts.map(podcast=>podcast.id),['1']);assert.equal(featureError('podcastPrograms',{id:'70'},[{code:200,programs:[],more:true}]),'INVALID_RESPONSE');
+const createdPodcast=(cursor,replies,context=signed)=>drive('feature.invoke',{feature:'podcasts',action:'createdPodcasts',parameters:{cursor,limit:2}},replies,context);
+const ownedPodcast={voiceListId:'9223372036854775807',voiceListName:'Private collection',coverUrl:'http://p1.music.126.net/cover.jpg',
+ creatorId:7,userName:'Fixture host',desc:'Fixture description',voiceCount:3,privacy:true,createTime:1700000000100,lastProgramCreateTime:1700000000200};
+const createdFirst=createdPodcast(undefined,[{code:200,data:{data:[null,ownedPodcast],hasMore:true,count:3}}]);
+assert.equal(new URL(createdFirst.requests[0].url).pathname,'/weapi/social/my/created/voicelist/v1');
+assert.deepEqual(JSON.parse(createdFirst.requests[0].body),{limit:2,needFee:true});
+const createdFirstPage=createdFirst.result.result,createdCursor=createdFirstPage.nextCursor;
+assert.equal(createdFirstPage.fetchedCount,2);
+assert.equal(createdFirstPage.totalCount,3);
+assert.equal(createdFirstPage.hasMore,true);
+assert.deepEqual(createdFirstPage.podcasts.map(row=>[row.id,row.name,row.isPrivate,row.programCount,row.host.id,row.picUrl]),
+ [['9223372036854775807','Private collection',true,3,'7','https://p1.music.126.net/cover.jpg']]);
+const createdLast=createdPodcast(createdCursor,[{code:200,data:{data:[{...ownedPodcast,voiceListId:4,privacy:false}],hasMore:false,count:3}}]);
+assert.deepEqual(JSON.parse(createdLast.requests[0].body),{limit:2,needFee:true,lastPodcastId:'9223372036854775807',
+ lastProgramCreateTime:1700000000200,createTime:1700000000100});
+assert.equal(createdLast.result.result.nextCursor,null);
+assert.equal(createdLast.result.result.podcasts[0].isPrivate,false);
+assert.equal(createdPodcast(undefined,[],anonymous).result.error,'AUTH_REQUIRED');
+assert.equal(createdPodcast('malformed',[]).result.error,'INVALID_RESPONSE');
+assert.equal(createdPodcast(createdCursor,[{code:200,data:{data:[ownedPodcast],hasMore:true}}]).result.error,'INVALID_RESPONSE');
+assert.equal(createdPodcast(undefined,[{code:200,data:{data:[],hasMore:true}}]).result.error,'INVALID_RESPONSE');
+assert.deepEqual(createdPodcast(undefined,[{code:200,data:{count:0,hasMore:false}}]).result.result,
+ {podcasts:[],hasMore:false,totalCount:0,fetchedCount:0,nextCursor:null});
+const ownedPodcastDetail={id:'70',kind:'voiceCollection'};
+assert.equal(featureError('podcastDetail',ownedPodcastDetail,[],anonymous),'AUTH_REQUIRED');
+assert.equal(featureError('podcastPrograms',ownedPodcastDetail,[],anonymous),'AUTH_REQUIRED');
+assert.equal(featureError('podcastDetail',ownedPodcastDetail,[{code:200,data:{id:71}}]),'INVALID_RESPONSE');
+const privateDetail=featureValue('podcastDetail',ownedPodcastDetail,[
+ {code:200,data:{id:70,name:'Private collection',privacy:true}},
+ {code:200,count:1,programs:[{id:30,name:'Episode',radio:{id:70},mainSong:{id:42}}]}
+]);
+assert.equal(privateDetail.podcast.isPrivate,true);
+assert.equal(privateDetail.programs[0].mainSongId,'42');
 for(const program of [null,{id:999,mainSong:{id:43}},{id:90},{id:90,mainSong:{id:0}}])assert.equal(featureError('podcastProgram',{id:'90'},[{code:200,program}]),'INVALID_RESPONSE');
 const recentHistory=featureValue('recentSongs',{},[{code:200,data:{list:[{playTime:1700000000,data:{...alternateOrigin,id:1}},{playTime:1700000000123,data:song(2)},{playTime:0,data:song(3)}]}}]);assert.deepEqual(recentHistory.map(song=>song.playedAt),[1700000000000,1700000000123,null]);assert.equal(recentHistory[0].hasAlternateVersion,true);
 const mixedHistory=featureValue('recentSongs',{limit:2},[{code:200,data:{list:[

@@ -3,7 +3,7 @@
   "providerId": "netease",
   "name": "网易云音乐",
   "author": "MeiloX contributors",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "apiVersion": 2,
   "entry": "index.js",
   "concurrentReadOperations": [
@@ -63,6 +63,7 @@
       "podcastProgram",
       "podcastPrograms",
       "subscribedPodcasts",
+      "createdPodcasts",
       "search"
     ],
     "discovery": [
@@ -303,6 +304,7 @@
       "podcastProgram",
       "podcastPrograms",
       "subscribedPodcasts",
+      "createdPodcasts",
       "setPodcastSubscribed",
       "search"
     ],

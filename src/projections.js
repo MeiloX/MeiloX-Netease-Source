@@ -8,11 +8,42 @@ function accountSongData(value,playedAt){
   ...(track.hasAlternateVersion?{hasAlternateVersion:true}:{})};
 }
 function podcastHost(value){return value?{id:value.userId?String(value.userId):'0',nickname:text(value.nickname)||'NetEase host',avatarUrl:artwork(value.avatarUrl)||null}:null;}
-function podcastData(value){return {id:id(value.id),name:text(value.name)||'Unknown podcast',picUrl:artwork(value.picUrl)||null,description:nullableText(value.desc),recommendation:nullableText(value.rcmdText||value.rcmdtext),categoryId:value.categoryId==null?null:String(value.categoryId),category:nullableText(value.category),secondCategory:nullableText(value.secondCategory),programCount:integer(value.programCount),subscriberCount:integer(value.subCount,0,0,Number.MAX_SAFE_INTEGER),playCount:integer(value.playCount,0,0,Number.MAX_SAFE_INTEGER),host:podcastHost(value.dj),isSubscribed:value.subed===true,feeType:value.radioFeeType==null?null:integer(value.radioFeeType)};}
+function podcastData(value){return {id:id(value.id),name:text(value.name)||'Unknown podcast',picUrl:artwork(value.picUrl)||null,description:nullableText(value.desc),recommendation:nullableText(value.rcmdText||value.rcmdtext),categoryId:value.categoryId==null?null:String(value.categoryId),category:nullableText(value.category),secondCategory:nullableText(value.secondCategory),programCount:integer(value.programCount),subscriberCount:integer(value.subCount,0,0,Number.MAX_SAFE_INTEGER),playCount:integer(value.playCount,0,0,Number.MAX_SAFE_INTEGER),host:podcastHost(value.dj),isSubscribed:value.subed===true,feeType:value.radioFeeType==null?null:integer(value.radioFeeType),isPrivate:value.privacy===true||value.privacy===1};}
 function programData(value){const radio=object(value.radio);return {id:id(value.id),name:text(value.name)||'Unknown episode',coverUrl:artwork(value.coverUrl||radio.picUrl)||null,description:nullableText(value.description),createTime:value.createTime||null,durationMs:integer(value.duration,0,0,Number.MAX_SAFE_INTEGER),listenerCount:integer(value.listenerCount,0,0,Number.MAX_SAFE_INTEGER),likedCount:integer(value.likedCount,0,0,Number.MAX_SAFE_INTEGER),commentCount:integer(value.commentCount,0,0,Number.MAX_SAFE_INTEGER),serialNumber:value.serialNum==null?null:integer(value.serialNum),radioId:radio.id?String(radio.id):'0',radioName:text(radio.name)||'Podcast',host:podcastHost(value.dj),mainSongId:identifier(value.mainSong?.id)};}
 function requiredList(value){if(!Array.isArray(value))problem('INVALID_RESPONSE');return value;}
 function mapped(list,project){return array(list).map(value=>{try{return project(value);}catch(_){return null;}}).filter(Boolean);}
 function podcastPage(body,p,subscribed=false){const rows=requiredList(subscribed?body.djRadios:body.djRadios||body.radios||body.data),total=integer(body.count||body.total,integer(p.offset)+rows.length),more=body.hasMore??body.more??integer(p.offset)+rows.length<total;if(more&&!rows.length)problem('INVALID_RESPONSE');return {podcasts:mapped(rows,podcastData),hasMore:!!more,totalCount:total,fetchedCount:rows.length};}
+function createdPodcastData(row){
+ const creatorId=identifier(row.creatorId);
+ return podcastData({id:row.voiceListId,name:row.voiceListName,picUrl:row.coverUrl,desc:row.desc,
+  categoryId:row.categoryId,category:row.categoryName,secondCategory:row.secondCategoryName,
+  programCount:row.voiceCount,subCount:row.subCount,playCount:row.playCount,radioFeeType:row.fee,privacy:row.privacy,
+  dj:creatorId?{userId:creatorId,nickname:row.userName,avatarUrl:row.avatarUrl}:null});
+}
+function createdPodcastCursor(cursor){
+ if(cursor==null)return {};
+ if(typeof cursor!=='string'||cursor.length>100)problem('INVALID_RESPONSE');
+ const values=parseJson(cursor,null);
+ if(!Array.isArray(values)||values.length!==3)problem('INVALID_RESPONSE');
+ const [lastPodcastId,lastProgramCreateTime,createTime]=values;
+ return {lastPodcastId:id(lastPodcastId),
+  ...(lastProgramCreateTime==null?{}:{lastProgramCreateTime:requiredNumber(lastProgramCreateTime)}),
+  ...(createTime==null?{}:{createTime:requiredNumber(createTime)})};
+}
+function createdPodcastPage(body,cursor){
+ const data=object(body.data),hasMore=data.hasMore===true;
+ const rows=requiredList(data.data??(!hasMore&&data.count===0?[]:null));
+ let nextCursor=null;
+ if(hasMore){
+  const last=object(rows.at(-1));
+  nextCursor=JSON.stringify([id(last.voiceListId),
+   last.lastProgramCreateTime==null?null:requiredNumber(last.lastProgramCreateTime),
+   last.createTime==null?null:requiredNumber(last.createTime)]);
+  if(nextCursor===cursor)problem('INVALID_RESPONSE');
+ }
+ return {podcasts:mapped(rows,createdPodcastData),hasMore,totalCount:integer(data.count,rows.length),
+  fetchedCount:rows.length,nextCursor};
+}
 function programPage(body,p){const rows=requiredList(body.programs),total=integer(body.count,integer(p.offset)+rows.length),more=body.more??integer(p.offset)+rows.length<total;if(more&&!rows.length)problem('INVALID_RESPONSE');return {programs:mapped(rows,programData),hasMore:!!more,totalCount:total,fetchedCount:rows.length};}
 function cloudPage(body,p){const rows=requiredList(body.data),next=integer(p.offset)+rows.length,count=integer(body.count,next),more=body.hasMore??next<count;if(more&&!rows.length)problem('INVALID_RESPONSE');return {songs:mapped(rows,value=>{const song=object(value.simpleSong),album=object(song.al||song.album);return {id:id(value.songId||song.id),name:text(value.songName||song.name)||'Unknown song',artist:text(value.artist)||artistNames(song.ar||song.artists).map(v=>v.name).join(' / '),album:text(value.album||album.name)||'Unknown album',coverUrl:artwork(album.picUrl)||null,durationMs:integer(song.dt||song.duration),fileSize:integer(value.fileSize,0,0,Number.MAX_SAFE_INTEGER),bitrate:integer(value.bitrate),addTime:integer(value.addTime,0,0,Number.MAX_SAFE_INTEGER)};}),count,usedSize:integer(body.size,0,0,Number.MAX_SAFE_INTEGER),maxSize:integer(body.maxSize,0,0,Number.MAX_SAFE_INTEGER),hasMore:!!more,nextOffset:next};}
 function nonnegative(value){if(value==null||typeof value==='boolean'||typeof value==='object'||typeof value==='string'&&!/^[0-9]+$/.test(value))return null;const number=Number(value);return Number.isSafeInteger(number)&&number>=0?number:null;}

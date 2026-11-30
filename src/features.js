@@ -5,7 +5,7 @@ const FEATURES={
  recognition:['match'],
  playback:['alternateVersion'],
  account:['accountProfile','accountDetail','accountPlaylists','accountConnections','setArtistFollowed'],
- podcasts:['podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','setPodcastSubscribed','search'],
+ podcasts:['podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','createdPodcasts','setPodcastSubscribed','search'],
  discovery:['searchCategories','searchDiscovery','dailySongs','homePlayback','personalRadio','cloudShuffle','shuffleInput','shufflePolicy','privateFmModes','intelligence','topLists','playlistCategories','searchSuggestions','searchHot'],
  security:['summary','musician','phoneBinding','beginPhoneBinding','sendPhoneBindingCode','submitPhoneBindingCode','confirmPhoneBinding','devices','authorizations','removeDevice','revokeAuthorization','sendDeviceVerificationCode','bindings','protection'],
  cloud:['cloudSongs','deleteCloudSong','uploadCloudSong'],
@@ -38,7 +38,7 @@ function alternateVersionTrack(body,trackId){
  return track;
 }
 function togetherPlayback(data){const playlist=object(data.playlist),mode=text(playlist.playMode),random=/RANDOM|SHUFFLE/i.test(mode),songs=array(object(playlist[random?'randomList':'displayList']).result).map(value=>identifier(value)).filter(Boolean),command=object(data.playCommand),play=text(command.playStatus).toUpperCase(),type=text(command.commandType).toUpperCase();return {songIds:[...new Set(songs)],playMode:mode||null,command:Object.keys(command).length?{commandType:type||null,targetSongId:identifier(command.targetSongId),formerSongId:identifier(command.formerSongId),progressMs:integer(command.progress,0,0,Number.MAX_SAFE_INTEGER),isPlaying:['PLAY','PLAYING'].includes(play)?true:['PAUSE','PAUSED'].includes(play)?false:['PLAY','GOTO','NEXT','PREV'].includes(type)?true:type==='PAUSE'?false:null,clientSequence:integer(command.clientSeq,0,0,Number.MAX_SAFE_INTEGER),serverSequence:integer(command.serverSeq,0,0,Number.MAX_SAFE_INTEGER)}:null};}
-const READ_FALLBACK=new Set(['privateConversations','privateMessages','messageContacts','listenTogetherStatus','accountDetail','accountPlaylists','accountConnections','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','cloudSongs','userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs']);
+const READ_FALLBACK=new Set(['privateConversations','privateMessages','messageContacts','listenTogetherStatus','accountDetail','accountPlaylists','accountConnections','podcasts','podcastDetail','podcastProgram','podcastPrograms','subscribedPodcasts','createdPodcasts','cloudSongs','userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs']);
 function featureRequest(path,fields,context,state,mode='weapi',step='feature'){return request(path,fields,context,{...state,step,mode,wirePath:path,wireFields:fields},mode);}
 
 const PHONE_BINDING_ACTIONS=new Set(['beginPhoneBinding','sendPhoneBindingCode','submitPhoneBindingCode','confirmPhoneBinding']);
@@ -251,7 +251,8 @@ function startFeature(params,context,state){
  if(action==='exportSession'){accountRequired(context,s.store);return done({label:'MUSIC_U',value:authKey(context,s.store)},s,context);}
  if(action==='sessionState'){const authenticatedValue=authenticated(context,s.store),kind=String(s.store.sessionType||context.config?.sessionType||'').toLowerCase();return done({authenticated:authenticatedValue,kind:authenticatedValue?(kind==='mobile'?'mobile':'web'):null},s,context);}
  if(action==='logout'){s.store={cookie:''};return done(true,s,context);}
- if(!['match','podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','search','searchDiscovery','topLists','playlistCategories','searchSuggestions','searchHot','qrKey','qrStatus','requestMobileSmsCode','loginWithMobileSms','comments','floorComments','songWiki','accountDetail','accountPlaylists','accountConnections','userPlayRecords','shareLink'].includes(action))accountRequired(context,s.store);
+ const ownedPodcast=p.kind==='voiceCollection'&&['podcastDetail','podcastProgram','podcastPrograms'].includes(action);
+ if(ownedPodcast||!['match','podcastHome','podcasts','podcastDetail','podcastProgram','podcastPrograms','search','searchDiscovery','topLists','playlistCategories','searchSuggestions','searchHot','qrKey','qrStatus','requestMobileSmsCode','loginWithMobileSms','comments','floorComments','songWiki','accountDetail','accountPlaylists','accountConnections','userPlayRecords','shareLink'].includes(action))accountRequired(context,s.store);
  if(action==='summary')return startSecuritySummary(context,s);
  if(PHONE_BINDING_ACTIONS.has(action))return startPhoneBinding(context,s);
  if(['recordPlaybackStart','recordPlaybackDuration'].includes(action))return beginHistory(context,s);
@@ -287,6 +288,9 @@ function startFeature(params,context,state){
   case 'podcastProgram':return send('/api/dj/program/detail',{id:id(p.id||p.programId)});
   case 'podcastPrograms':return send('/api/dj/program/byradio',{radioId:id(p.id||p.radioId),offset:integer(p.offset),limit:integer(p.limit,30,1,100),asc:p.ascending===true});
   case 'subscribedPodcasts':return send('/api/djradio/get/subed',{offset:integer(p.offset),limit:integer(p.limit,50,1,100),total:true});
+  case 'createdPodcasts':return send('/api/social/my/created/voicelist/v1',{
+   limit:integer(p.limit,20,1,50),needFee:true,...createdPodcastCursor(p.cursor)
+  });
   case 'setPodcastSubscribed':return send('/api/djradio/'+(p.subscribed?'sub':'unsub'),{id:id(p.id)});
   case 'search':return request('/api/search/get/',{s:nonempty(p.query),type:1009,offset:integer(p.offset),limit:integer(p.limit,30,1,100)},context,{...s,step:'feature'},'api',{headers:{'X-Netease-Cookie-OS':'pc'}});
   case 'searchDiscovery':return send('/api/personalized/playlist',{limit:integer(p.limit,10,1,100),total:true,n:1000},'eapi');
@@ -424,8 +428,13 @@ function respondFeature(response,state,context){
   case 'cloudSongs':value=cloudPage(body,p);break;
   case 'podcasts':value=mapped(requiredList(body.djRadios),podcastData);break;
   case 'subscribedPodcasts':value=podcastPage(body,p,true);break;
+  case 'createdPodcasts':value=createdPodcastPage(body,p.cursor);break;
   case 'podcastHome':{const categories=mapped(body.categories,v=>({id:id(v.id),name:text(v.name)||'Podcast',picUrl:artwork(v.pic96x96Url||v.pic56x56Url)||null}));return featureRequest('/api/djradio/recommend/v1',{},context,{...state,categories},'weapi','podcastHomeFeatured');}
-  case 'podcastDetail':{const podcast=podcastData(body.data);return featureRequest('/api/dj/program/byradio',{radioId:id(p.id||p.radioId),offset:integer(p.offset),limit:integer(p.limit,50,1,50),asc:false},context,{...state,podcast},'weapi','podcastDetailPrograms');}
+  case 'podcastDetail':{
+   const radioId=id(p.id||p.radioId),podcast=podcastData(body.data);
+   if(p.kind==='voiceCollection'&&podcast.id!==radioId)problem('INVALID_RESPONSE');
+   return featureRequest('/api/dj/program/byradio',{radioId,offset:integer(p.offset),limit:integer(p.limit,50,1,50),asc:false},context,{...state,podcast},'weapi','podcastDetailPrograms');
+  }
   case 'podcastProgram':value=programData(body.program);if(value.id!==String(p.id||p.programId)||!value.mainSongId)problem('INVALID_RESPONSE');break;
   case 'podcastPrograms':value=programPage(body,p);break;
   case 'userPlayRecords':value=mapped(requiredList(p.allTime?body.allData:body.weekData),v=>({song:accountSongData(v.song),playCount:nonnegative(v.playCount),score:nonnegative(v.score)}));break;
