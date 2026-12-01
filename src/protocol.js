@@ -24,22 +24,155 @@ function integer(value,fallback=0,min=0,max=2147483647){const n=Number(value);re
 function limit(params){return integer(params.limit,30,1,100);}
 function offset(params){if(params.cursor!=null&&!/^[0-9]{1,10}$/.test(String(params.cursor)))problem('INVALID_RESPONSE');return integer(params.cursor==null?params.offset:params.cursor,0);}
 function has(object,key){return Object.prototype.hasOwnProperty.call(object,key);}
-function newStore(context){return {...object(context.storage)};}
 function token(cookie,key){const prefix=key+'=';for(const part of cookie.split(';')){const value=part.trim();if(value.startsWith(prefix))return value.slice(prefix.length);}return '';}
-function cookie(context,store=context.storage){const configured=text(object(context.config).cookie,16000);const value=has(object(store),'cookie')?text(store.cookie,16000):configured;if(/[\r\n]/.test(value))problem('INVALID_RESPONSE');return value&&!/(^|;\s*)(?:MUSIC_U|MUSIC_A|__csrf|NMTID|os|deviceId)=/.test(value)?'MUSIC_U='+value:value;}
+function cookieText(raw){
+ const value=text(raw,16000);
+ if(/[\r\n]/.test(value))problem('INVALID_RESPONSE');
+ return value.trim();
+}
+function looksLikeCookieHeader(value){
+ return value.includes(';')||/^(?:MUSIC_U|MUSIC_A|__csrf|URS_APPID|NMCID|NMDI|NMTID|os|deviceId|sDeviceId)=/.test(value);
+}
+function normalizeCookie(raw){
+ const value=cookieText(raw);
+ return value&&!looksLikeCookieHeader(value)?'MUSIC_U='+value:value;
+}
+function cookie(context,store=context.storage){
+ store=object(store);
+ if(!has(store,'cookie'))return store.credentialOwner===''?'':normalizeCookie(object(context.config).cookie);
+ const value=cookieText(store.cookie);
+ if(!value)return '';
+ if(has(store,'credentialOwner')){
+  // Host configuration may bind a manually entered bare token. Plugin writes are cookie headers.
+  if(store.credentialOwner===value&&!looksLikeCookieHeader(value))return 'MUSIC_U='+value;
+  if(store.credentialOwner===''&&token(value,'MUSIC_U')){
+   const cookies=cookieMap(value);cookies.set('MUSIC_U','');return cookieString(cookies);
+  }
+  return value;
+ }
+ // A single unknown name/value pair may be a legacy Set-Cookie. Base64 padding is part of a bare token.
+ if(/^[A-Za-z0-9_.-]+=.*[^=]/.test(value)&&value!==object(context.config).cookie)return value;
+ return normalizeCookie(value);
+}
+function cookieMap(header){
+ const values=new Map();
+ for(const part of header.split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0&&!values.has(pair.slice(0,at)))values.set(pair.slice(0,at),pair.slice(at+1));}
+ return values;
+}
+function cookieString(values){return [...values].map(([key,value])=>key+'='+value).join('; ');}
+function clearAccountFields(store){
+ for(const key of ['musicA','csrf','refreshToken','credentialAccountId','userId','profile','accountKey','pcQrKey','phoneBindingFlow','ursLoginToken','ursUpSmsChallenge','ncblEnding'])delete store[key];
+ // An ending event for a retired session must fail without replaying its saved cookies.
+ if(store.ncblSessions)store.ncblSessions=JSON.stringify(array(parseJson(store.ncblSessions,[])).filter(entry=>typeof entry?.key==='string').map(({key})=>({key})));
+ for(const key of Object.keys(store))if(key.startsWith('pending:'))delete store[key];
+}
+function newStore(context){
+ const store={...object(context.storage)},header=cookie(context,store),owner=token(header,'MUSIC_U');
+ if(store.credentialOwner===owner){
+  if(!owner&&has(store,'cookie'))store.cookie=header;
+  return store;
+ }
+ // Legacy QR responses merged cookies across accounts. Only trust auxiliaries supplied
+ // together in an explicit configuration header, never unbound fields from legacy storage.
+ if(!owner&&!has(store,'credentialOwner')&&!has(store,'cookie')){
+  for(const key of ['musicA','csrf','refreshToken','credentialAccountId','userId','profile','accountKey'])delete store[key];
+  return store;
+ }
+ let configHeader='';
+ try{configHeader=normalizeCookie(object(context.config).cookie);}catch(_){}
+ const sameConfig=!!owner&&token(configHeader,'MUSIC_U')===owner;
+ for(const [key,name] of [['deviceId','deviceId'],['sDeviceId','sDeviceId'],['ursAppId','URS_APPID']]){
+  const value=token(header,name);
+  if(value&&!store[key]&&!context.config?.[key])store[key]=value;
+ }
+ clearAccountFields(store);
+ if(has(store,'cookie')){
+  if(!store.sessionType)store.sessionType=sameConfig?text(context.config?.sessionType)||'Web':'Web';
+  const current=cookieMap(sameConfig?configHeader:(owner?'MUSIC_U='+owner:''));
+  const nmtid=token(header,'NMTID');
+  if(owner&&!has(store,'credentialOwner')&&String(store.sessionType).toLowerCase()==='mobile'&&nmtid&&!current.has('NMTID'))current.set('NMTID',nmtid);
+  store.cookie=cookieString(current);
+ }
+ store.credentialOwner=owner;
+ return store;
+}
+function installWebCookie(context,store,value){
+ const supplied=cookieMap(normalizeCookie(value)),owner=supplied.get('MUSIC_U');
+ if(!owner)problem('AUTH_REQUIRED');
+ if(owner!==authKey(context,store))clearAccountFields(store);
+ // The identity check itself may reach a different account, even when MUSIC_U is unchanged.
+ store.cookie=cookieString(supplied);
+ store.credentialOwner=owner;
+ store.sessionType='Web';
+}
+function commitWebCookies(response,state,context,uid){
+ const store=state.store,prior=newStore(context),owner=authKey(context,store);
+ const same=prior.credentialOwner===owner&&authKey(context,prior)===owner&&prior.credentialAccountId===uid;
+ const cookies=same?cookieMap(cookie(context,prior)):new Map();
+ for(const [key,value] of cookieMap(store.cookie))cookies.set(key,value);
+ if(!same)clearAccountFields(store);
+ store.cookie=cookieString(cookies);
+ if(has(store,'musicA'))store.musicA=cookies.get('MUSIC_A')||'';
+ if(has(store,'csrf'))store.csrf=cookies.get('__csrf')||'';
+ store.credentialAccountId=uid;
+ mergeCookies(store,response,context,uid);
+}
 function authenticated(context,store=context.storage){const value=cookie(context,store);return !!token(value,'MUSIC_U');}
 function accountRequired(context,store=context.storage){if(!authenticated(context,store))problem('AUTH_REQUIRED');}
 function authKey(context,store=context.storage){const value=cookie(context,store);return token(value,'MUSIC_U');}
 function knownUid(context){const uid=context.account?.userId;return typeof uid==='string'&&/^[1-9][0-9]{0,18}$/.test(uid)?uid:null;}
-function mergeCookies(store,response,context){
- const cookies=new Map();for(const item of cookie(context,store).split(';')){const pair=item.trim();const n=pair.indexOf('=');if(n>0)cookies.set(pair.slice(0,n),pair.slice(n+1));}
- for(const line of array(response.setCookies)){if(typeof line!=='string'||/[\r\n]/.test(line))continue;const pair=line.split(';',1)[0],n=pair.indexOf('=');if(n>0){const key=pair.slice(0,n).trim(),value=pair.slice(n+1);if(/^[A-Za-z0-9_.-]{1,80}$/.test(key)){if(!value||/max-age=0\b/i.test(line))cookies.delete(key);else cookies.set(key,value);}}}
- if(array(response.setCookies).length)store.cookie=[...cookies].map(([key,value])=>key+'='+value).join('; ');
+function responseCookies(response){
+ const updates=new Map();
+ for(const line of array(response.setCookies)){
+  if(typeof line!=='string'||/[\r\n]/.test(line))continue;
+  const [pair,...attributes]=line.split(';'),at=pair.indexOf('=');
+  if(at<=0)continue;
+  const key=pair.slice(0,at).trim(),value=pair.slice(at+1);
+  if(!/^[A-Za-z0-9_.-]{1,80}$/.test(key))continue;
+  let age,expires;
+  for(const attribute of attributes){
+   const split=attribute.indexOf('=');
+   if(split<0)continue;
+   const name=attribute.slice(0,split).trim().toLowerCase(),parameter=attribute.slice(split+1).trim();
+   if(name==='max-age'&&/^-?\d+$/.test(parameter))age=Number(parameter);
+   else if(name==='expires')expires=Date.parse(parameter);
+  }
+  const expired=age===undefined?expires<=Date.now():age<=0;
+  updates.set(key,expired?'':value);
+ }
+ return updates;
+}
+function mergeCookies(store,response,context,verifiedUid){
+ const updates=responseCookies(response);
+ const changedUid=!!verifiedUid&&!!store.credentialAccountId&&store.credentialAccountId!==verifiedUid;
+ if(!updates.size&&!changedUid)return store;
+ const previous=authKey(context,store);
+ const next=updates.has('MUSIC_U')?updates.get('MUSIC_U'):previous;
+ const renewed=!!previous&&!!next&&store.credentialOwner===previous&&!!verifiedUid&&store.credentialAccountId===verifiedUid;
+ const sameOwner=!changedUid&&(next===previous||renewed);
+ if(!sameOwner)clearAccountFields(store);
+ const cookies=sameOwner?cookieMap(cookie(context,store)):new Map(next?[['MUSIC_U',next]]:[]);
+ for(const [key,value] of updates){if(value)cookies.set(key,value);else cookies.delete(key);}
+ if(!next&&cookies.size)cookies.set('MUSIC_U','');
+ store.cookie=cookieString(cookies);
+ store.credentialOwner=next;
+ if(updates.has('__csrf'))store.csrf=updates.get('__csrf');
+ if(updates.has('MUSIC_A'))store.musicA=updates.get('MUSIC_A');
  return store;
 }
 function responseHeader(response,name){const value=Object.entries(object(response.headers)).find(([key])=>key.toLowerCase()===name.toLowerCase())?.[1];return typeof value==='string'?value:'';}
-function freshCookie(response,name){let result=null;for(const line of array(response.setCookies)){if(typeof line!=='string'||/[\r\n]/.test(line))continue;const pair=line.split(';',1)[0],at=pair.indexOf('=');if(at>0&&pair.slice(0,at).trim().toLowerCase()===name.toLowerCase()){const value=pair.slice(at+1);result=value&&!/max-age=0\b/i.test(line)?value:null;}}return result;}
-function commitMobileCookies(response,state,context){const musicU=freshCookie(response,'MUSIC_U'),csrf=freshCookie(response,'__csrf')||state.loginCsrf,musicA=freshCookie(response,'MUSIC_A');if(!musicU||!csrf)problem('AUTH_REQUIRED');const cookies=new Map();for(const part of cookie(context,state.store).split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0&&!['MUSIC_U','MUSIC_A','__csrf'].includes(pair.slice(0,at)))cookies.set(pair.slice(0,at),pair.slice(at+1));}cookies.set('MUSIC_U',musicU);if(musicA)cookies.set('MUSIC_A',musicA);cookies.set('__csrf',csrf);state.store.cookie=[...cookies].map(([key,value])=>key+'='+value).join('; ');state.store.csrf=csrf;state.store.musicA=musicA||'';state.store.refreshToken=responseHeader(response,'x-refresh-token');}
+function commitMobileCookies(response,state,context,uid){
+ const updates=responseCookies(response),musicU=updates.get('MUSIC_U'),musicA=updates.get('MUSIC_A');
+ const csrf=updates.has('__csrf')?updates.get('__csrf'):state.loginCsrf;
+ if(!musicU||!csrf)problem('AUTH_REQUIRED');
+ const store=state.store;
+ if(!uid||store.credentialAccountId!==uid||authKey(context,store)!==musicU)clearAccountFields(store);
+ const cookies=new Map([['MUSIC_U',musicU]]);
+ if(musicA)cookies.set('MUSIC_A',musicA);
+ cookies.set('__csrf',csrf);
+ store.cookie=cookieString(cookies);store.credentialOwner=musicU;
+ store.csrf=csrf;store.musicA=musicA||'';store.refreshToken=responseHeader(response,'x-refresh-token');
+}
 /** Pending executions are independent; only expired plans may be reclaimed. */
 function persistPlan(prefix,context,state,extra={},inline=context.readOnlyStorage===true){
  const store=state.store,now=Date.now();
@@ -70,9 +203,14 @@ function failedFeaturePlanStorage(context,params,nonce,expectedKey){
 /** Immutable reads keep continuations in their host-owned invocation instead of durable storage. */
 function continuationState(context,continuation,prefix,inline=context.readOnlyStorage===true){
  if(inline){const frame=object(continuation.state),state=object(frame.inline);if(!frame.inline||has(frame,'key')||!pendingPlanKey(prefix,frame.nonce)||state.nonce!==frame.nonce||has(state,'store')||!Number.isSafeInteger(state.expiresAt))problem('INVALID_RESPONSE');return {...state,store:newStore(context)};}
- const key=pendingKey(continuation,prefix);let state;try{state=parseJSON(String(context.storage?.[key]||''));}catch(_){problem('INVALID_RESPONSE');}state.store=newStore(context);delete state.store[key];return state;
+ const key=pendingKey(continuation,prefix),store=newStore(context);let state;try{state=parseJSON(String(store[key]||''));}catch(_){problem('INVALID_RESPONSE');}state.store=store;delete state.store[key];return state;
 }
-function done(result,state,context){if(context.readOnlyStorage===true)return {result};const store=state&&state.store?state.store:newStore(context);return {result,storage:store};}
+function done(result,state,context){
+ if(context.readOnlyStorage===true)return {result};
+ const store=state?.store||newStore(context);
+ if(Object.keys(store).every(key=>key==='wireIdentity'||key==='credentialOwner'))delete store.credentialOwner;
+ return {result,storage:store};
+}
 const MOBILE_PROFILE={
  os:'android',
  appver:'9.6.36',
@@ -113,7 +251,7 @@ function wireRequest(path,body,context,store,mode,extra){
  if(!['api','weapi','eapi'].includes(mode)||!/^\/(?:api|weapi|eapi)\//.test(path))problem('INVALID_RESPONSE');
  const hint={...object(extra.headers)},fields={...object(context.config),...store},identity=wireIdentity(context,store),sourceCookie=has(hint,'Cookie')?String(hint.Cookie):cookie(context,store),mobile=String(fields.sessionType).toLowerCase()==='mobile',withoutAccount=hint['X-Netease-Without-Account']==='true';
  const signingPath=path.split('?',1)[0].replace(/^\/(?:weapi|eapi)\//,'/api/'),android=mode==='eapi'&&(mobile||hint['X-Netease-Eapi-Profile']==='android'||['/login/qrcode/server/login','/login/cellphone','/middle/device-info/get','/bsr/sk/get'].some(suffix=>signingPath.endsWith(suffix))),history=mode==='eapi'&&hint['X-Netease-Eapi-Profile']==='playback-history',profile=mode==='eapi'&&!android?DESKTOP_PROFILE:mobileProfile(context);
- const deviceId=text(fields.deviceId||context.device?.installationId||('source-'+identity.nuid),8192),sDeviceId=text(fields.sDeviceId,8192),musicU=withoutAccount?'':token(sourceCookie,'MUSIC_U'),musicA=withoutAccount||!mobile?'':token(sourceCookie,'MUSIC_A')||text(fields.musicA,16000),csrf=android?(withoutAccount||!mobile?identity.csrf:token(sourceCookie,'__csrf')||text(fields.csrf)||identity.csrf):DESKTOP_CSRF,requiresCheck=hint['X-Netease-Check-Token']==='true'||has(body,'checkToken'),antiCheat=text(hint['X-Netease-Anti-Cheat-Token']||body.checkToken||LEGACY_CHECK_TOKEN,16000),requestId=Date.now()+'_'+String(parseInt(secureHex(context,5).slice(0,4),16)%1000).padStart(4,'0');
+ const deviceId=text(fields.deviceId||context.device?.installationId||('source-'+identity.nuid),8192),sDeviceId=text(fields.sDeviceId,8192),musicU=withoutAccount?'':token(sourceCookie,'MUSIC_U'),musicA=withoutAccount||!mobile?'':token(sourceCookie,'MUSIC_A'),csrf=android?(withoutAccount||!mobile?identity.csrf:token(sourceCookie,'__csrf')||identity.csrf):DESKTOP_CSRF,requiresCheck=hint['X-Netease-Check-Token']==='true'||has(body,'checkToken'),antiCheat=text(hint['X-Netease-Anti-Cheat-Token']||body.checkToken||LEGACY_CHECK_TOKEN,16000),requestId=Date.now()+'_'+String(parseInt(secureHex(context,5).slice(0,4),16)%1000).padStart(4,'0');
  const header={osver:profile.osver,deviceId,os:hint['X-Netease-Cookie-OS']||profile.os,appver:profile.appver,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,__csrf:csrf,channel:profile.channel,requestId,...(musicU?{MUSIC_U:musicU}:{}),...(musicA?{MUSIC_A:musicA}:{})};
  const cookies={};for(const part of sourceCookie.split(';')){const pair=part.trim(),at=pair.indexOf('=');if(at>0)cookies[pair.slice(0,at)]=pair.slice(at+1);}Object.assign(cookies,{os:header.os,appver:profile.appver,osver:profile.osver,channel:profile.channel,versioncode:profile.versioncode,mobilename:profile.mobilename,buildver:profile.buildver,resolution:profile.resolution,deviceId,...(sDeviceId?{sDeviceId}:{}),brand:text(context.device?.brand||'Android'),packageType:profile.packageType,ntes_kaola_ad:'1',_ntes_nuid:identity.nuid,WNMCID:identity.wnmcid,WEVNSM:'1.0.0',__csrf:csrf});
  if(android){const ursAppId=hint['X-Netease-URS-App-Id']||fields.ursAppId;if(ursAppId)cookies.URS_APPID=String(ursAppId);cookies.EVNSM='1.0.0';for(const key of ['NMCID','NMDI','NMTID'])if(hint['X-Netease-'+key])cookies[key]=hint['X-Netease-'+key];}else Object.assign(cookies,{URS_APPID:DESKTOP_URS_APPID,NMDI:DESKTOP_NMDI,NMTID:identity.nmtid});
@@ -130,7 +268,7 @@ function wireRequest(path,body,context,store,mode,extra){
 function request(path,body,context,state={},mode='api',extra={}){
  if((state.coreOperation||state.featureBound)&&integer(state.segmentRequests)>=4){const pending={path,body,mode,extra};if(state.coreOperation)return coreContinuation(context,state,pending);return hostEffect(context,{...state,nextRequest:pending},'source.continue',{},'requestContinue');}
  const store=state.store||newStore(context);
- const frame=wireRequest(path,object(body),context,store,mode,extra);return {request:frame,state:{...state,store,...(state.step==='mobileFinal'?{loginCsrf:token(frame.headers.Cookie,'__csrf')}:{}) ,...((state.coreOperation||state.featureBound)?{segmentRequests:integer(state.segmentRequests)+1}:{})}};
+ const frame=wireRequest(path,object(body),context,store,mode,extra);return {request:frame,state:{...state,store,validatesAccount:path==='/api/w/nuser/account/get'||path==='/api/nuser/account/get',...(state.step==='mobileFinal'?{loginCsrf:token(frame.headers.Cookie,'__csrf')}:{}) ,...((state.coreOperation||state.featureBound)?{segmentRequests:integer(state.segmentRequests)+1}:{})}};
 }
 /** Preserve identifiers beyond IEEE-754 integer precision before parsing remote JSON. */
 function parseJSON(serialized){
@@ -155,9 +293,9 @@ function requireResponseCode(code,allow){
  if((code<200||code>=300)&&!allow.includes(code))problem(code===301||code===401||code===403?'AUTH_EXPIRED':code===404?'NOT_FOUND':'UNAVAILABLE','api-error',code);
 }
 function parseResponse(response,state,context,allow=[]){
- mergeCookies(state.store,response,context);
  const body=parseResponseEnvelope(response);
  requireResponseCode(Number(body.code),allow);
+ mergeCookies(state.store,response,context,state.validatesAccount&&Number(body.code)===200?responseAccountId(body):null);
  return body;
 }
 function page(items,params,total,more){const start=offset(params),size=limit(params);const values=items.slice(0,size);const next=start+values.length;const hasMore=!!more&&values.length>0||Number.isFinite(total)&&next<total&&values.length>0;return {items:values,hasMore,nextCursor:hasMore?String(next):null};}
@@ -177,5 +315,10 @@ function description(value){if(value!=null&&String(value).length>1000)problem('I
 function ids(values){if(!Array.isArray(values)||values.length>1000)problem('INVALID_RESPONSE');return values.map(id);}
 function ownPlaylist(playlist,uid){return uid&&String(object(playlist.creator).userId)===uid&&integer(playlist.specialType)!==5;}
 function scrub(value){if(Array.isArray(value))return value.slice(0,1000).map(scrub);if(value&&typeof value==='object'){const result={};for(const [key,entry]of Object.entries(value)){if(/cookie|password|checktoken|refreshtoken|accesstoken|tokenjsonstr|authorization|^token$|^csrf$|MUSIC_U|MUSIC_A/i.test(key))continue;result[key]=scrub(entry);}return result;}return typeof value==='string'?value.slice(0,20000):value;}
-function parseAccount(body,state,context){const profile=object(body.profile||object(body.data).profile),account=object(body.account||object(body.data).account),uid=profile.userId||account.id;if(!uid||!authenticated(context,state.store))problem('AUTH_REQUIRED');state.uid=id(uid);state.account={userId:state.uid,nickname:text(profile.nickname||account.userName),avatarUrl:artwork(profile.avatarUrl)};return state.account;}
+function responseAccountId(body){
+ const profile=object(body.profile||object(body.data).profile),account=object(body.account||object(body.data).account);
+ const profileId=identifier(profile.userId),accountId=identifier(account.id);
+ return profileId&&accountId&&profileId!==accountId?null:profileId||accountId;
+}
+function parseAccount(body,state,context){const profile=object(body.profile||object(body.data).profile),account=object(body.account||object(body.data).account),uid=responseAccountId(body);if(!uid||!authenticated(context,state.store))problem('AUTH_REQUIRED');state.uid=uid;if(has(state.store,'cookie'))state.store.credentialAccountId=uid;state.account={userId:state.uid,nickname:text(profile.nickname||account.userName),avatarUrl:artwork(profile.avatarUrl)};return state.account;}
 function sessionAccount(context,params,continuation,state={}){accountRequired(context,state.store);const uid=continuation!=='account.get'?knownUid(context):null;if(uid)return afterAccount(continuation,params,context,{...state,params,uid});return request('/api/w/nuser/account/get',{},context,{...state,step:'account',continuation,params},'eapi');}
