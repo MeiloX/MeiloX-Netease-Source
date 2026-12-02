@@ -14,6 +14,7 @@ function failedFeatureResumeStorage(params,context){
 }
 const plugin={
  onResponse(operation,response,state,context){
+  if(state?.step==='accountMembership')return guard(()=>respondAccountMembership(response,state,context));
   if(operation==='feature.invoke'){
    return guard(()=>respondFeature(response,state,context),()=>failedFeaturePlanStorage(context,state?.params,state?.nonce));
   }

@@ -47,7 +47,7 @@ assertInterfaceMetadata(plugin);
 const clone=value=>JSON.parse(JSON.stringify(value));
 const anonymous={config:{},storage:{},nonce:'a'.repeat(64),secureRandomBase64:Buffer.alloc(256,1).toString('base64'),device:{installationId:'source-installation',osVersion:'16',model:'Fixture Device',brand:'Fixture',buildId:'TEST',resolution:'1080x2400'}};
 const signed={...anonymous,config:{cookie:'MUSIC_U=fixture-session',sessionType:'mobile',userId:'7'},storage:{}};
-const profile={code:200,profile:{userId:7,nickname:'Fixture user',avatarUrl:'https://p1.music.126.net/cover.jpg'},account:{id:7}};
+const profile={code:200,profile:{userId:7,nickname:'Fixture user',vipType:0,avatarUrl:'https://p1.music.126.net/cover.jpg'},account:{id:7}};
 const song=(id=42)=>({id,name:'Fixture song',ar:[{id:8,name:'Fixture artist'}],al:{id:9,name:'Fixture album',picUrl:'https://p1.music.126.net/cover.jpg'},dt:180000});
 const playlist=(id=10,owner=7,specialType=0)=>({id,name:'Fixture list',creator:{userId:owner,nickname:'Fixture user'},specialType,trackCount:2,trackIds:[{id:42},{id:42}],coverImgUrl:'https://p1.music.126.net/cover.jpg',description:'Fixture'});
 const playlistCollection=(playlist,more=false)=>({code:200,data:{playlist,more}});
@@ -170,6 +170,31 @@ assert.equal(value('album.get',{albumId:'9'},[{code:200,album:{id:9,name:'Album'
 assert.equal(value('artist.get',{artistId:'8'},[{code:200,data:{artist:{id:8,name:'Artist',alias:['Alias']}}}]).artistId,'8');
 assert.equal(value('account.get',{},[],anonymous),null);
 const account=value('account.get',{},[profile]);assert.equal(account.accountId,'7');assert.equal(account.displayName,'Fixture user');
+assert.equal(account.membership,null);
+const vipProfile={...profile,profile:{...profile.profile,vipType:11}};
+const vipRights={userId:7,now:1000,redVipLevel:7,redplus:{vipCode:300,expireTime:2000},associator:{vipCode:100,expireTime:3000}};
+for(const [operation,params] of [['account.get',{}],['feature.invoke',{feature:'account',action:'accountProfile'}]]){
+ const result=drive(operation,params,[vipProfile,{code:200,data:vipRights}]);
+ assert.equal(result.requests.length,2);
+ assert(result.requests[1].url.endsWith('/music-vip-membership/client/vip/info'));
+ assert.equal(result.requests[1].errorResponse,true);
+ assert.equal(JSON.parse(result.requests[1].body).userId,'7');
+ assert.equal(result.result.result.membership.label,'黑胶 SVIP 7');
+ assert(result.result.result.membership.iconUrl.endsWith('3f574fb88acef4c7e5bc441d2f12fd5b.png'));
+}
+const expiredPlus={...vipRights,redplus:{vipCode:300,expireTime:999}};
+assert.equal(value('account.get',{},[vipProfile,{code:200,data:expiredPlus}]).membership.label,'黑胶 VIP 7');
+assert.equal(value('account.get',{},[vipProfile,{code:200,data:{...expiredPlus,associator:null}}]).membership,null);
+for(const membershipReply of [{code:301},{code:200,data:{...vipRights,userId:8}},'invalid JSON']){
+ const result=value('account.get',{},[vipProfile,membershipReply]);
+ assert.equal(result.accountId,'7');
+ assert.deepEqual(result.membership,{label:'VIP'});
+}
+const musicPackage={musicPackage:{vipCode:220,rights:true,iconUrl:'https://p1.music.126.net/package.png'}};
+const membershipDetail=value('feature.invoke',{feature:'account',action:'accountDetail',parameters:{userId:'7'}},
+ [{...profile,profile:{...profile.profile,vipRights:musicPackage}}]);
+assert.deepEqual(membershipDetail.profile.membership,{label:'音乐包',iconUrl:musicPackage.musicPackage.iconUrl});
+assert.equal(value('account.get',{},[{...vipProfile,profile:{...vipProfile.profile,vipRights:{associator:{vipCode:100,rights:false},redVipLevel:7}}}]).membership,null);
 const liked=value('library.likedTracks',{limit:2},[profile,playlistCollection([playlist(10,7,5)]),{code:200,playlist:playlist()},{code:200,songs:[song()]}]);
 assert.deepEqual(liked.items.map(v=>v.track.trackId),['42','42']);
 const created=value('library.createdPlaylists',{limit:1},[profile,playlistCollection([playlist(10,7)])]);assert.equal(created.items[0].playlist.playlistId,'10');
@@ -535,7 +560,7 @@ function assertOfficialAccountCookies(context,expected){
 }
 const mobileAccount={...clone(anonymous),storage:password.storage};
 const mobileCookies={MUSIC_U:'new-session',MUSIC_A:'mobile-anon',__csrf:'mobile-csrf'};
-const otherProfile={code:200,account:{id:8},profile:{userId:8,nickname:'Second fixture'}};
+const otherProfile={code:200,account:{id:8},profile:{userId:8,vipType:0,nickname:'Second fixture'}};
 const switchingAccount={...mobileAccount,storage:{...password.storage,phoneBindingFlow:'previous-account-flow'}};
 for(const action of ['importCookie','webLogin','loginWithMobilePassword']){
  const mobile=action==='loginWithMobilePassword';

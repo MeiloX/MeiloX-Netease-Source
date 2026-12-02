@@ -80,7 +80,6 @@ function startCore(operation,params,context,state){
 function afterAccount(operation,p,context,state){
  const uid=state.uid;
  switch(operation){
-  case 'account.get':{const profile=state.account;return done({accountId:uid,displayName:profile.nickname||uid,avatarUrl:profile.avatarUrl,sessionRevision:text(object(context.config).sessionRevision||'')},state,context);}
   case 'library.createdPlaylists':case 'library.savedPlaylists':case 'library.likedTracks':return startLibraryPlaylists(operation,p,context,state);
   case 'library.savedAlbums':return request('/api/album/sublist',{offset:offset(p),limit:limit(p),total:true},context,{...state,step:'savedAlbums'},'weapi');
   case 'library.followedArtists':return request('/api/artist/sublist',{offset:offset(p),limit:limit(p),total:true},context,{...state,step:'followedArtists'},'weapi');
@@ -169,7 +168,14 @@ function respondCore(operation,response,state,context){
   throw error;
  }
  switch(state.step){
-  case 'account':{parseAccount(body,state,context);return afterAccount(state.continuation,p,context,state);}
+  case 'account':{
+   const account=parseAccount(body,state,context);
+   if(state.continuation!=='account.get')return afterAccount(state.continuation,p,context,state);
+   const raw=object(body.profile||body.data?.profile);
+   const value={accountId:state.uid,displayName:account.nickname||state.uid,avatarUrl:account.avatarUrl,
+    sessionRevision:text(object(context.config).sessionRevision||''),membership:profileMembership(raw)};
+   return withAccountMembership(raw,value,state,context);
+  }
   case 'search':return done(searchPage(body,p,context),state,context);
   case 'track':{const privileges=privilegeMap(body.privileges),song=array(body.songs).find(value=>String(value.id)===String(p.trackId));return done(song?trackData(song,privileges.get(String(song.id))):null,state,context);}
   case 'tracks':{if(!Array.isArray(body.songs))problem('INVALID_RESPONSE','invalid-song-list',Number(body.code));const privileges=privilegeMap(body.privileges),requested=new Set(state.orderedIds),tracks=new Map(mapped(body.songs.filter(value=>requested.has(String(value?.id))),value=>{const track=trackData(value,privileges.get(String(value?.id)));if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}).map(track=>[track.trackId,track]));return done(state.orderedIds.map(value=>tracks.get(value)).filter(Boolean),state,context);}

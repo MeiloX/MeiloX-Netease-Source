@@ -1,5 +1,71 @@
 function nullableText(value){return text(value).trim()||null;}
-function profileData(value){const v=object(value);if(!v.userId&&!v.id)problem('INVALID_RESPONSE');const artist=identifier(v.artistId);return {id:id(v.userId||v.id),nickname:text(v.nickname)||'NetEase user',avatarUrl:artwork(v.avatarUrl)||null,backgroundUrl:artwork(v.backgroundUrl)||null,signature:nullableText(v.signature),follows:v.follows==null?null:integer(v.follows),followers:v.followeds==null?null:integer(v.followeds),eventCount:v.eventCount==null?null:integer(v.eventCount),playlistCount:v.playlistCount==null?null:integer(v.playlistCount),playlistSubscribedCount:v.playlistBeSubscribedCount==null?null:integer(v.playlistBeSubscribedCount),artistId:artist,hasVerifiedIdentity:!!artist||v.authStatus===1||integer(v.userType)>0||integer(v.mainAuthType?.type)>0||array(v.allAuthTypes).some(auth=>integer(auth.type)>0)};}
+// NetEase's Android static badges from /api/vipnewcenter/app/vip/logo (osTypeList=1).
+// The two arrays follow the service's normal.v0 through normal.v7 order.
+const NETEASE_VIP_ICONS={
+ vipIcon:[
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582124119/201b/4a2b/636c/1d1dbc6b0766e867f992f24974bd9e8d.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582186486/9f31/5cfe/207c/2846c11ce0bd05aae1754aed7e63ca58.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582188103/1854/6c02/1504/df5815d7c9784ad27e150a951f70ec39.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582188099/3419/2b65/d241/bd664461c263a2dfdbf631bb9848ee3e.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582187192/1052/507f/a9f6/37b6f5c7730daf96a992accb35092511.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582188100/ca7f/f3f7/f591/a142a567c050a4a860ee77765270db57.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582187196/ecde/1b79/d752/ec1b8f20854d06bba52ed022d28871d6.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582185437/838c/3e35/26c7/1483dd70f2bbbf601f095dff56c603b8.png'
+ ],
+ svipIcon:[
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306080/a905/24c9/63cd/1d065fb7c32a5fe002d223f9ed8945f3.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306084/a92d/fb81/40f0/0c69cf6a7c14c92a1d4829f41fa2fc3b.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582305305/0938/7592/4409/564575bd8e8802769a9ebc41fd66949d.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582303786/0ba4/ba3f/118b/7d96166139da74ba6f02e7eaf911f3e1.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306088/9767/7d05/01aa/df3ff06ec463f86efb00e1e99ffdcef6.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306083/5e53/1723/0a6f/2175b2729fd2d777eb9f3ce46a21ebc0.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582302730/ad61/5fd7/b07e/256f9d72ab3372c84f89cbe19b5d4762.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582305307/8bab/f0f1/ba3f/3f574fb88acef4c7e5bc441d2f12fd5b.png'
+ ],
+};
+function membershipFromRights(rights){
+ const now=Number(rights.now)||Date.now();
+ const tiers=[
+  ['redplus',[300],'黑胶 SVIP','svipIcon'],
+  ['associator',[100],'黑胶 VIP','vipIcon'],
+  ['musicPackage',[230],'豪华音乐包',null],
+  ['musicPackage',[220],'音乐包',null],
+  ['musicPackage',[210],'体验音乐包',null]
+ ];
+ for(const [key,codes,title,icons] of tiers){
+  const entitlement=rights[key];
+  if(!entitlement||!codes.includes(Number(entitlement.vipCode)))continue;
+  if(entitlement.rights===false||entitlement.expireTime!=null&&Number(entitlement.expireTime)<=now)continue;
+  if(entitlement.rights!==true&&!(Number(entitlement.expireTime)>now))continue;
+  const level=icons?integer(rights.redVipLevel??entitlement.vipLevel):0;
+  const packageIcon=key==='musicPackage'&&Number(entitlement.vipCode)===220
+   ?'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/21892874340/50e6/e81d/5292/2d693cbb98954e28d4d9fdb11be99a8b.png':'';
+  const iconUrl=artwork(rights.memberLogo?.url)||artwork(entitlement.iconUrl)||NETEASE_VIP_ICONS[icons]?.[level]||packageIcon;
+  return {label:level?title+' '+level:title,...(iconUrl?{iconUrl}:{})};
+ }
+ return null;
+}
+function profileMembership(profile){
+ if(profile.vipRights)return membershipFromRights(profile.vipRights);
+ return [1,10,11].includes(Number(profile.vipType))?{label:'VIP'}:null;
+}
+function withAccountMembership(profile,value,state,context){
+ if(profile.vipRights||profile.vipType===0||profile.vipType==='0')return done(value,state,context);
+ return request('/api/music-vip-membership/client/vip/info',{userId:state.uid},context,
+  {...state,step:'accountMembership',profileResult:value},'eapi',{errorResponse:true});
+}
+function respondAccountMembership(response,state,context){
+ const value=state.profileResult;
+ // This optional lookup must never replace or expire the already verified session.
+ try{
+  const body=parseResponseEnvelope(response),rights=body.data;
+  if(Number(body.code)===200&&rights&&String(rights.userId)===state.uid){
+   value.membership=membershipFromRights(rights);
+  }
+ }catch(error){if(!error.sourceCode)throw error;}
+ return done(value,state,context);
+}
+function profileData(value){const v=object(value);if(!v.userId&&!v.id)problem('INVALID_RESPONSE');const artist=identifier(v.artistId);return {id:id(v.userId||v.id),nickname:text(v.nickname)||'NetEase user',membership:profileMembership(v),avatarUrl:artwork(v.avatarUrl)||null,backgroundUrl:artwork(v.backgroundUrl)||null,signature:nullableText(v.signature),follows:v.follows==null?null:integer(v.follows),followers:v.followeds==null?null:integer(v.followeds),eventCount:v.eventCount==null?null:integer(v.eventCount),playlistCount:v.playlistCount==null?null:integer(v.playlistCount),playlistSubscribedCount:v.playlistBeSubscribedCount==null?null:integer(v.playlistBeSubscribedCount),artistId:artist,hasVerifiedIdentity:!!artist||v.authStatus===1||integer(v.userType)>0||integer(v.mainAuthType?.type)>0||array(v.allAuthTypes).some(auth=>integer(auth.type)>0)};}
 function accountPlaylistData(value){return {id:id(value.id),name:text(value.name)||'Playlist',coverUrl:artwork(value.coverImgUrl||value.picUrl)||null,trackCount:integer(value.trackCount),creatorId:value.creator?.userId?id(value.creator.userId):null,creatorName:nullableText(value.creator?.nickname)};}
 function accountSongData(value,playedAt){
  const track=trackData(value);

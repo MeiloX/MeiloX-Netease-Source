@@ -407,7 +407,6 @@ function startCore(operation,params,context,state){
 function afterAccount(operation,p,context,state){
  const uid=state.uid;
  switch(operation){
-  case 'account.get':{const profile=state.account;return done({accountId:uid,displayName:profile.nickname||uid,avatarUrl:profile.avatarUrl,sessionRevision:text(object(context.config).sessionRevision||'')},state,context);}
   case 'library.createdPlaylists':case 'library.savedPlaylists':case 'library.likedTracks':return startLibraryPlaylists(operation,p,context,state);
   case 'library.savedAlbums':return request('/api/album/sublist',{offset:offset(p),limit:limit(p),total:true},context,{...state,step:'savedAlbums'},'weapi');
   case 'library.followedArtists':return request('/api/artist/sublist',{offset:offset(p),limit:limit(p),total:true},context,{...state,step:'followedArtists'},'weapi');
@@ -496,7 +495,14 @@ function respondCore(operation,response,state,context){
   throw error;
  }
  switch(state.step){
-  case 'account':{parseAccount(body,state,context);return afterAccount(state.continuation,p,context,state);}
+  case 'account':{
+   const account=parseAccount(body,state,context);
+   if(state.continuation!=='account.get')return afterAccount(state.continuation,p,context,state);
+   const raw=object(body.profile||body.data?.profile);
+   const value={accountId:state.uid,displayName:account.nickname||state.uid,avatarUrl:account.avatarUrl,
+    sessionRevision:text(object(context.config).sessionRevision||''),membership:profileMembership(raw)};
+   return withAccountMembership(raw,value,state,context);
+  }
   case 'search':return done(searchPage(body,p,context),state,context);
   case 'track':{const privileges=privilegeMap(body.privileges),song=array(body.songs).find(value=>String(value.id)===String(p.trackId));return done(song?trackData(song,privileges.get(String(song.id))):null,state,context);}
   case 'tracks':{if(!Array.isArray(body.songs))problem('INVALID_RESPONSE','invalid-song-list',Number(body.code));const privileges=privilegeMap(body.privileges),requested=new Set(state.orderedIds),tracks=new Map(mapped(body.songs.filter(value=>requested.has(String(value?.id))),value=>{const track=trackData(value,privileges.get(String(value?.id)));if(!track.title.trim())problem('INVALID_RESPONSE');track.artists=track.artists.filter(artist=>artist.name.trim());return track;}).map(track=>[track.trackId,track]));return done(state.orderedIds.map(value=>tracks.get(value)).filter(Boolean),state,context);}
@@ -590,7 +596,73 @@ function linkQuery(query){const result={};for(const part of String(query||'').sp
 function resolveLink(params){const raw=text(params.url||params.text,16000).trim().replace(/&amp;/g,'&');const candidates=(raw.match(/https?:\/\/[^\s<>]+/gi)||[raw]).slice(0,16);for(let candidate of candidates){candidate=candidate.replace(/[.,，。]+$/,'');const match=candidate.match(/^https?:\/\/([^/?#]+)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/i);if(!match||!['music.163.com','st.music.163.com'].includes(match[1].toLowerCase()))continue;let path=match[2],query=match[3]||'';if(match[4]&&/^\/?(?:song|playlist|album|artist)(?:\?|$)/i.test(match[4])){const fragment=match[4].split('?');path='/'+fragment[0].replace(/^\//,'');query=fragment.slice(1).join('?');}const values=linkQuery(query),kind=path.replace(/\/$/,'').split('/').at(-1)?.toLowerCase();if(path.toLowerCase().includes('/listen-together/')){const invitation=linkQuery(query+'&'+(match[4]||'')),roomId=invitation.roomid,inviterId=invitation.inviterid||invitation.inviteruid;if(roomId&&inviterId&&roomId.length<=2048&&inviterId.length<=2048)return {featureRoute:'listen_together',parameters:{invitation:{roomId,inviterId,...(identifier(invitation.songid)?{songId:identifier(invitation.songid)}:{})},invitationText:raw}};}const type={song:'track',playlist:'playlist',album:'album',artist:'artist'}[kind];if(type&&identifier(values.id))return {contentRef:{providerId:ID,type,contentId:identifier(values.id)}};}return null;}
 
 function nullableText(value){return text(value).trim()||null;}
-function profileData(value){const v=object(value);if(!v.userId&&!v.id)problem('INVALID_RESPONSE');const artist=identifier(v.artistId);return {id:id(v.userId||v.id),nickname:text(v.nickname)||'NetEase user',avatarUrl:artwork(v.avatarUrl)||null,backgroundUrl:artwork(v.backgroundUrl)||null,signature:nullableText(v.signature),follows:v.follows==null?null:integer(v.follows),followers:v.followeds==null?null:integer(v.followeds),eventCount:v.eventCount==null?null:integer(v.eventCount),playlistCount:v.playlistCount==null?null:integer(v.playlistCount),playlistSubscribedCount:v.playlistBeSubscribedCount==null?null:integer(v.playlistBeSubscribedCount),artistId:artist,hasVerifiedIdentity:!!artist||v.authStatus===1||integer(v.userType)>0||integer(v.mainAuthType?.type)>0||array(v.allAuthTypes).some(auth=>integer(auth.type)>0)};}
+// NetEase's Android static badges from /api/vipnewcenter/app/vip/logo (osTypeList=1).
+// The two arrays follow the service's normal.v0 through normal.v7 order.
+const NETEASE_VIP_ICONS={
+ vipIcon:[
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582124119/201b/4a2b/636c/1d1dbc6b0766e867f992f24974bd9e8d.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582186486/9f31/5cfe/207c/2846c11ce0bd05aae1754aed7e63ca58.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582188103/1854/6c02/1504/df5815d7c9784ad27e150a951f70ec39.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582188099/3419/2b65/d241/bd664461c263a2dfdbf631bb9848ee3e.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582187192/1052/507f/a9f6/37b6f5c7730daf96a992accb35092511.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582188100/ca7f/f3f7/f591/a142a567c050a4a860ee77765270db57.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582187196/ecde/1b79/d752/ec1b8f20854d06bba52ed022d28871d6.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582185437/838c/3e35/26c7/1483dd70f2bbbf601f095dff56c603b8.png'
+ ],
+ svipIcon:[
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306080/a905/24c9/63cd/1d065fb7c32a5fe002d223f9ed8945f3.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306084/a92d/fb81/40f0/0c69cf6a7c14c92a1d4829f41fa2fc3b.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582305305/0938/7592/4409/564575bd8e8802769a9ebc41fd66949d.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582303786/0ba4/ba3f/118b/7d96166139da74ba6f02e7eaf911f3e1.png',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306088/9767/7d05/01aa/df3ff06ec463f86efb00e1e99ffdcef6.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582306083/5e53/1723/0a6f/2175b2729fd2d777eb9f3ce46a21ebc0.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582302730/ad61/5fd7/b07e/256f9d72ab3372c84f89cbe19b5d4762.png',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582305307/8bab/f0f1/ba3f/3f574fb88acef4c7e5bc441d2f12fd5b.png'
+ ],
+};
+function membershipFromRights(rights){
+ const now=Number(rights.now)||Date.now();
+ const tiers=[
+  ['redplus',[300],'黑胶 SVIP','svipIcon'],
+  ['associator',[100],'黑胶 VIP','vipIcon'],
+  ['musicPackage',[230],'豪华音乐包',null],
+  ['musicPackage',[220],'音乐包',null],
+  ['musicPackage',[210],'体验音乐包',null]
+ ];
+ for(const [key,codes,title,icons] of tiers){
+  const entitlement=rights[key];
+  if(!entitlement||!codes.includes(Number(entitlement.vipCode)))continue;
+  if(entitlement.rights===false||entitlement.expireTime!=null&&Number(entitlement.expireTime)<=now)continue;
+  if(entitlement.rights!==true&&!(Number(entitlement.expireTime)>now))continue;
+  const level=icons?integer(rights.redVipLevel??entitlement.vipLevel):0;
+  const packageIcon=key==='musicPackage'&&Number(entitlement.vipCode)===220
+   ?'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/21892874340/50e6/e81d/5292/2d693cbb98954e28d4d9fdb11be99a8b.png':'';
+  const iconUrl=artwork(rights.memberLogo?.url)||artwork(entitlement.iconUrl)||NETEASE_VIP_ICONS[icons]?.[level]||packageIcon;
+  return {label:level?title+' '+level:title,...(iconUrl?{iconUrl}:{})};
+ }
+ return null;
+}
+function profileMembership(profile){
+ if(profile.vipRights)return membershipFromRights(profile.vipRights);
+ return [1,10,11].includes(Number(profile.vipType))?{label:'VIP'}:null;
+}
+function withAccountMembership(profile,value,state,context){
+ if(profile.vipRights||profile.vipType===0||profile.vipType==='0')return done(value,state,context);
+ return request('/api/music-vip-membership/client/vip/info',{userId:state.uid},context,
+  {...state,step:'accountMembership',profileResult:value},'eapi',{errorResponse:true});
+}
+function respondAccountMembership(response,state,context){
+ const value=state.profileResult;
+ // This optional lookup must never replace or expire the already verified session.
+ try{
+  const body=parseResponseEnvelope(response),rights=body.data;
+  if(Number(body.code)===200&&rights&&String(rights.userId)===state.uid){
+   value.membership=membershipFromRights(rights);
+  }
+ }catch(error){if(!error.sourceCode)throw error;}
+ return done(value,state,context);
+}
+function profileData(value){const v=object(value);if(!v.userId&&!v.id)problem('INVALID_RESPONSE');const artist=identifier(v.artistId);return {id:id(v.userId||v.id),nickname:text(v.nickname)||'NetEase user',membership:profileMembership(v),avatarUrl:artwork(v.avatarUrl)||null,backgroundUrl:artwork(v.backgroundUrl)||null,signature:nullableText(v.signature),follows:v.follows==null?null:integer(v.follows),followers:v.followeds==null?null:integer(v.followeds),eventCount:v.eventCount==null?null:integer(v.eventCount),playlistCount:v.playlistCount==null?null:integer(v.playlistCount),playlistSubscribedCount:v.playlistBeSubscribedCount==null?null:integer(v.playlistBeSubscribedCount),artistId:artist,hasVerifiedIdentity:!!artist||v.authStatus===1||integer(v.userType)>0||integer(v.mainAuthType?.type)>0||array(v.allAuthTypes).some(auth=>integer(auth.type)>0)};}
 function accountPlaylistData(value){return {id:id(value.id),name:text(value.name)||'Playlist',coverUrl:artwork(value.coverImgUrl||value.picUrl)||null,trackCount:integer(value.trackCount),creatorId:value.creator?.userId?id(value.creator.userId):null,creatorName:nullableText(value.creator?.nickname)};}
 function accountSongData(value,playedAt){
  const track=trackData(value);
@@ -1290,7 +1362,11 @@ function respondFeature(response,state,context){
    return {id:song.trackId,name:song.title,artists:song.artists.map(a=>a.name),album:song.album.title,coverUrl:song.artworkUrl||null,durationMs:song.durationMs,startTimeMs:v.startTime==null?null:integer(v.startTime,0,0,Number.MAX_SAFE_INTEGER),
     ...(song.hasAlternateVersion?{hasAlternateVersion:true}:{})};
   });break;
-  case 'accountProfile':{parseAccount(body,state,context);value=profileData(body.profile||body.data?.profile);break;}
+  case 'accountProfile':{
+   parseAccount(body,state,context);
+   const raw=object(body.profile||body.data?.profile);
+   return withAccountMembership(raw,profileData(raw),state,context);
+  }
   case 'accountDetail':value={profile:profileData(body.profile),level:integer(body.level),listenSongs:body.listenSongs==null?null:integer(body.listenSongs),createDays:body.createDays==null?null:integer(body.createDays)};break;
   case 'accountPlaylists':{const rows=requiredList(body.playlist),nextOffset=integer(p.offset)+rows.length;value={playlists:mapped(rows,accountPlaylistData),hasMore:rows.length>0&&(body.more??rows.length>=Math.min(100,integer(p.limit,100,1,2000))),nextOffset};break;}
   case 'accountConnections':{const rows=requiredList(String(p.type).toLowerCase()==='followers'?body.followeds:body.follow),next=integer(p.offset)+rows.length;state.connectionPage={users:[...new Map(mapped(rows,profileData).map(user=>[user.id,user])).values()],hasMore:rows.length>0&&(body.more??rows.length>=Math.min(30,integer(p.pageSize||p.limit,30,1,100))),nextOffset:next};state.connectionArtistIndex=0;return resolveConnectionArtist(context,state);}
@@ -1370,6 +1446,7 @@ function failedFeatureResumeStorage(params,context){
 }
 const plugin={
  onResponse(operation,response,state,context){
+  if(state?.step==='accountMembership')return guard(()=>respondAccountMembership(response,state,context));
   if(operation==='feature.invoke'){
    return guard(()=>respondFeature(response,state,context),()=>failedFeaturePlanStorage(context,state?.params,state?.nonce));
   }
