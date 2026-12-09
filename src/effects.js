@@ -27,25 +27,171 @@ function resumeEffect(params,context){
  }
  return phoneBinding?resumePhoneBindingSecurity(context,state,effect.result,f.parameters):resumeFeatureEffect(state,effect.result,context);
 }
+const URS_PRIMARY_HOST='sdk.reg.163.com';
+const URS_FALLBACK_HOST='sdk2.reg.163.com';
+function sanitizedUiText(value,max=240){
+ if(typeof value!=='string')return '';
+ return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu,' ').trim().slice(0,max).replace(/[\uD800-\uDBFF]$/,'').trimEnd();
+}
+function sanitizedServiceMessage(body){
+ for(const value of [body.message,body.msg]){
+  const message=sanitizedUiText(value,240);
+  if(message)return message;
+ }
+ return '';
+}
+function rejectLogin(apiCode,message,state,context,clearToken=false){
+ let storage=failedFeaturePlanStorage(context,state.params,state.nonce);
+ if(clearToken&&(storage||context.storage?.ursLoginToken||context.storage?.pendingPhoneReuse)){
+  if(!storage&&context.readOnlyStorage!==true)storage=newStore(context);
+  if(storage){delete storage.ursLoginToken;delete storage.pendingPhoneReuse;}
+ }
+ return {result:{status:'rejected',message},...(storage?{storage}:{}),diagnostic:{reason:'api-error',apiCode}};
+}
 function normalizePhone(p){const phone=text(p.phone,21).trim(),countryCode=text(p.countryCode||'86',5).trim().replace(/^\+/,'');if(!/^[0-9]{5,20}$/.test(phone)||!/^[0-9]{1,4}$/.test(countryCode))problem('INVALID_RESPONSE');return {phone,countryCode,username:countryCode==='86'?phone:countryCode+'-'+phone};}
-function ursRequest(path,parameters,body,context,state){const appId=state.store.ursAppId||'',installation=state.store.ursInstallationId||(state.store.ursInstallationId=secureHex(context));const requestParameters={appId,product:'music',platform:'android',version:'1.6.12',uniqueId:installation,time:Date.now(),reqId:secureHex(context,1),...parameters};return {request:{sdk:'netease.urs',url:'https://sdk.reg.163.com'+path,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters:requestParameters,body:{utid:appId,rtid:secureHex(context,2),...body}}),responseEncoding:'utf8'},state:{...state,step:'urs',ursPath:path,ursParameters:parameters,ursBody:body,puzzleSolved:state.puzzleRetry===true,puzzleRetry:false}};}
-function startMobileLogin(params,context,state){const f=featureParams(params),s=state||{params:f,store:newStore(context)},p=f.parameters,account=normalizePhone(p);s.account=account;if(!s.store.ursAppId&&context.config?.ursAppId)s.store.ursAppId=text(context.config.ursAppId,1000);if(f.action==='loginWithMobilePassword'){if(!s.passwordMd5)s.passwordMd5=md5(nonempty(p.password,1000));delete s.params.parameters.password;}if(!s.store.ursAppId)return ursRequest('/uns/sdk/app/v1/ini',{}, {sdv:{}},context,{...s,ursPhase:'initialize'});return continueUrs(context,s);}
-function continueUrs(context,state){const action=state.verifyUpSms?'loginWithUpSms':state.params.action,p=state.params.parameters,username=state.account.username;if(action==='loginWithMobilePassword')return hostEffect(context,state,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'mobileSecurity');if(action==='requestMobileSmsCode')return ursRequest('/uns/sdk/login/mob/sms/v1/send',{username},{...(state.captcha?{cp:state.captcha}:{})},context,{...state,ursPhase:'send'});if(action==='loginWithMobileSms'){if(!/^[0-9]{4,8}$/.test(String(p.code||p.captcha||'')))problem('INVALID_RESPONSE');return ursRequest('/uns/sdk/login/mob/sms/v1/login',{username,smsCode:String(p.code||p.captcha)},{},context,{...state,ursPhase:'verify'});}if(action==='loginWithUpSms'){const challenge=parseJson(state.store.ursUpSmsChallenge,null);if(!challenge||challenge.appId!==state.store.ursAppId||challenge.installationId!==state.store.ursInstallationId||challenge.username!==username||challenge.expiresAt<Date.now())problem('UNAVAILABLE');return ursRequest('/uns/sdk/login/mob/sms/v1/check',{username,upMsg:challenge.content},{},context,{...state,ursPhase:'verify'});}problem('UNSUPPORTED');}
-function parseUrs(response,state,context){if(response.status<200||response.status>=300)problem('NETWORK');let body;try{body=parseJSON(response.body);}catch(_){problem('INVALID_RESPONSE');}return {code:Number(body.code??body.result),data:object(body.data),message:text(body.msg||body.message)};}
-function respondUrs(response,state,context){const result=parseUrs(response,state,context),data=result.data;if(result.code===12025&&!state.reinitialized&&!state.verifyUpSms&&state.params.action!=='loginWithUpSms'){delete state.store.ursAppId;return ursRequest('/uns/sdk/app/v1/ini',{}, {sdv:{}},context,{...state,reinitialized:true,ursPhase:'initialize'});}if(result.code===12056&&!state.puzzleSolved)return hostEffect(context,state,'sdk.call',{name:'netease.ursPuzzle',arguments:{data}},'ursPuzzle');if(result.code===12010&&state.ursPhase==='send'&&!state.captcha)return hostEffect(context,state,'sdk.call',{name:'netease.ursCaptcha',arguments:{captchaType:text(data.captchaType)}},'ursCaptcha');if(result.code===12020||result.code===200&&data.needUpMessage){const destination=nonempty(data.upCode,64),content=nonempty(data.upMessage,1000);state.store.ursUpSmsChallenge=JSON.stringify({appId:state.store.ursAppId,installationId:state.store.ursInstallationId,username:state.account.username,destination,content,expiresAt:Date.now()+300000});return hostEffect(context,state,'sms.compose',{destination,body:content},'ursUpSms');}if(result.code!==200)problem(result.code===12022||result.code===12025?'AUTH_EXPIRED':'UNAVAILABLE');if(state.ursPhase==='initialize'){state.store.ursAppId=nonempty(data.appId,1000);return continueUrs(context,state);}if(state.ursPhase==='send')return done({status:'sent'},state,context);state.store.ursLoginToken=nonempty(data.token,16000);return hostEffect(context,state,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'mobileSecurity');}
+function ursRequest(path,parameters,body,context,state,host=state.ursPreferredHost||URS_PRIMARY_HOST){
+ if(integer(state.segmentRequests)>=4){
+  return hostEffect(context,{...state,nextUrs:{path,parameters,body,host}},'source.continue',{},'ursContinue');
+ }
+ const appId=state.store.ursAppId||'',installation=state.store.ursInstallationId||(state.store.ursInstallationId=secureHex(context));
+ const requestParameters={appId,product:'music',platform:'android',version:'1.6.12',uniqueId:installation,time:Date.now(),reqId:secureHex(context,1),...parameters};
+ return {
+  request:{sdk:'netease.urs',url:'https://'+host+path,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters:requestParameters,body:{utid:appId,rtid:secureHex(context,2),...body}}),responseEncoding:'utf8',errorResponse:true},
+  state:{...state,step:'urs',ursHost:host,ursPath:path,ursParameters:parameters,ursBody:body,segmentRequests:integer(state.segmentRequests)+1}
+ };
+}
+function startMobileLogin(params,context,state){const f=featureParams(params),s=state||{params:f,store:newStore(context)},p=f.parameters,account=normalizePhone(p);s.account=account;delete s.store.pendingPhoneReuse;if(!s.store.ursAppId&&context.config?.ursAppId)s.store.ursAppId=text(context.config.ursAppId,1000);if(f.action==='loginWithMobilePassword'){if(!s.passwordMd5)s.passwordMd5=md5(nonempty(p.password,1000));delete s.params.parameters.password;}if(!s.store.ursAppId)return ursRequest('/uns/sdk/app/v1/ini',{},{sdv:{}},context,{...s,ursPhase:'initialize'});return continueUrs(context,s);}
+function continueUrs(context,state){
+ const action=state.verifyUpSms?'loginWithUpSms':state.params.action,p=state.params.parameters,username=state.account.username;
+ const base={...state,puzzleAttempts:0};
+ if(action==='loginWithMobilePassword')return hostEffect(context,base,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'mobileSecurity');
+ if(action==='requestMobileSmsCode')return ursRequest('/uns/sdk/login/mob/sms/v1/send',{username},{...(base.captcha?{cp:base.captcha}:{})},context,{...base,ursPhase:'send'});
+ if(action==='loginWithMobileSms'){if(!/^[0-9]{4,8}$/.test(String(p.code||p.captcha||'')))problem('INVALID_RESPONSE');return ursRequest('/uns/sdk/login/mob/sms/v1/login',{username,smsCode:String(p.code||p.captcha)},{...(base.captcha?{cp:base.captcha}:{})},context,{...base,ursPhase:'verify'});}
+ if(action==='loginWithUpSms'){const challenge=parseJson(base.store.ursUpSmsChallenge,null);if(!challenge||challenge.appId!==base.store.ursAppId||challenge.installationId!==base.store.ursInstallationId||challenge.username!==username||challenge.expiresAt<Date.now())problem('UNAVAILABLE');return ursRequest('/uns/sdk/login/mob/sms/v1/check',{username,upMsg:challenge.content},{...(base.captcha?{cp:base.captcha}:{})},context,{...base,ursPhase:'verify'});}
+ problem('UNSUPPORTED');
+}
+function parseUrs(response,state,context){
+ if(response.status===0&&response.error)problem(response.error==='TIMEOUT'?'TIMEOUT':'NETWORK');
+ if(response.status<200||response.status>=300)problem('NETWORK');
+ let body;
+ try{body=parseJSON(response.body);}catch(_){problem('INVALID_RESPONSE','invalid-json');}
+ if(!body||typeof body!=='object'||Array.isArray(body))problem('INVALID_RESPONSE','invalid-envelope');
+ const code=Number(body.code??body.result);
+ if(!Number.isInteger(code))problem('INVALID_RESPONSE','invalid-api-code');
+ return {code,data:object(body.data),message:sanitizedServiceMessage(body)};
+}
+function respondUrs(response,state,context){
+ const transportFailure=(response.status===0&&!!response.error)||response.status<200||response.status>=300;
+ if(transportFailure){
+  if(state.ursHost!==URS_FALLBACK_HOST){
+   return ursRequest(state.ursPath,state.ursParameters,state.ursBody,context,state,URS_FALLBACK_HOST);
+  }
+  problem(response.error==='TIMEOUT'?'TIMEOUT':'NETWORK');
+ }
+ if(state.ursHost===URS_FALLBACK_HOST)state.ursPreferredHost=URS_FALLBACK_HOST;
+ const result=parseUrs(response,state,context),data=result.data;
+ if(result.code===12025&&!state.reinitialized&&!state.verifyUpSms&&state.params.action!=='loginWithUpSms'){
+  delete state.store.ursAppId;delete state.captcha;delete state.puzzlePending;
+  return ursRequest('/uns/sdk/app/v1/ini',{},{sdv:{}},context,{...state,reinitialized:true,puzzleAttempts:0,captchaAttempts:0,ursPhase:'initialize'});
+ }
+ if(result.code===12056&&state.ursPhase!=='puzzleQuery'&&integer(state.puzzleAttempts)<2){
+  const nextState={...state,puzzleAttempts:integer(state.puzzleAttempts)+1};
+  if(Array.isArray(data.compQues)&&data.compQues.length>0){
+   return hostEffect(context,nextState,'sdk.call',{name:'netease.ursPuzzle',arguments:{data}},'ursPuzzle');
+  }
+  const pending={path:state.ursPath,parameters:state.ursParameters,body:state.ursBody,phase:state.ursPhase};
+  const compId=text(data.sid||data.compId,256);
+  return ursRequest('/uns/sdk/comp/v1/qy',compId?{compId}:{},{},context,{...nextState,puzzlePending:pending,ursPhase:'puzzleQuery'});
+ }
+ if(result.code===12010&&(state.ursPhase==='send'||state.ursPhase==='verify')&&integer(state.captchaAttempts)<2){
+  return hostEffect(context,{...state,captchaAttempts:integer(state.captchaAttempts)+1},'sdk.call',{name:'netease.ursCaptcha',arguments:{captchaType:text(data.captchaType)}},'ursCaptcha');
+ }
+ if(result.code===12020||result.code===200&&data.needUpMessage){
+  delete state.captcha;
+  const destination=nonempty(data.upCode,64),content=nonempty(data.upMessage,1000);
+  state.store.ursUpSmsChallenge=JSON.stringify({appId:state.store.ursAppId,installationId:state.store.ursInstallationId,username:state.account.username,destination,content,expiresAt:Date.now()+300000});
+  return hostEffect(context,state,'sms.compose',{destination,body:content},'ursUpSms');
+ }
+ if(result.code!==200){
+  if(![12025,12056,12010].includes(result.code)&&result.message){
+   return rejectLogin(result.code,result.message,state,context);
+  }
+  problem(result.code===12022||result.code===12025?'AUTH_EXPIRED':'UNAVAILABLE','api-error',result.code);
+ }
+ if(state.ursPhase==='puzzleQuery'){
+  const pending=state.puzzlePending;delete state.puzzlePending;
+  if(!pending||!Array.isArray(data.compQues)||!data.compQues.length)problem('UNAVAILABLE','api-error',12056);
+  return hostEffect(context,{...state,ursPath:pending.path,ursParameters:pending.parameters,ursBody:pending.body,ursPhase:pending.phase},'sdk.call',{name:'netease.ursPuzzle',arguments:{data}},'ursPuzzle');
+ }
+ if(state.ursPhase==='initialize'){state.store.ursAppId=nonempty(data.appId,1000);return continueUrs(context,state);}
+ if(state.ursPhase==='send')return done({status:'sent'},state,context);
+ state.store.ursLoginToken=nonempty(data.token,16000);
+ return hostEffect(context,state,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'mobileSecurity');
+}
+function phoneReuseHeaders(reuse){
+ return {
+  'Cookie':reuse.cookies,
+  'X-Netease-Eapi-Profile':'android',
+  ...(reuse.nmcid?{'X-Netease-NMCID':reuse.nmcid}:{}),
+  ...(reuse.nmdi?{'X-Netease-NMDI':reuse.nmdi}:{}),
+  ...(reuse.nmtid?{'X-Netease-NMTID':reuse.nmtid}:{}),
+  ...(reuse.ursAppId?{'X-Netease-URS-App-Id':reuse.ursAppId}:{}),
+ };
+}
+function beginPhoneReuse(response,body,state,context){
+ const message=sanitizedServiceMessage(body)||'请确认是否本人账号';
+ const updates=responseCookies(response),musicTu=updates.get('MUSIC_TU')||text(body.MUSIC_TU,4096).trim();
+ if(!musicTu||/[\r\n;\s]/.test(musicTu))return rejectLogin(8860,message,state,context,true);
+ const reuseCookies=new Map();
+ for(const [key,value]of updates){if(key!=='MUSIC_U'&&value)reuseCookies.set(key,value);}
+ if(!reuseCookies.has('MUSIC_TU'))reuseCookies.set('MUSIC_TU',musicTu);
+ if(!reuseCookies.has('__csrf')&&state.loginCsrf)reuseCookies.set('__csrf',state.loginCsrf);
+ const proof=object(state.security),sec=object(proof.securityCookies);
+ const reuse={
+  id:secureHex(context),
+  cookies:cookieString(reuseCookies),
+  musicTu,
+  nmcid:text(sec.nmcid,256),
+  nmdi:text(sec.nmdi,1024),
+  nmtid:text(sec.nmtid,256),
+  ursAppId:text(state.store.ursAppId||context.config?.ursAppId,1000),
+  message,
+  expiresAt:Date.now()+300000
+ };
+ return request('/api/login/cellphone/twice/used/user/get',{},context,{...state,step:'phoneReuseInfo',phoneReuse:reuse},'eapi',{headers:phoneReuseHeaders(reuse)});
+}
+function startConfirmPhoneReuse(params,context,state){
+ const f=featureParams(params),s=state||{params:f,store:newStore(context)};
+ const challengeId=nonempty(f.parameters.challengeId,256);
+ const pending=parseJson(s.store.pendingPhoneReuse,null);
+ if(!pending||pending.id!==challengeId||typeof pending.musicTu!=='string'||!pending.musicTu||typeof pending.cookies!=='string'||!pending.cookies||!Number.isSafeInteger(pending.expiresAt)||pending.expiresAt<=Date.now()){
+  delete s.store.pendingPhoneReuse;
+  problem('AUTH_EXPIRED');
+ }
+ delete s.store.pendingPhoneReuse;
+ return request('/api/login/cellphone/twice/used/confirm',{},context,{...s,step:'phoneReuseConfirm'},'eapi',{headers:phoneReuseHeaders(pending)});
+}
+function cancelPhoneReuse(params,context,state){
+ const f=featureParams(params),s=state||{params:f,store:newStore(context)};
+ const challengeId=text(f.parameters.challengeId,256);
+ const pending=parseJson(s.store.pendingPhoneReuse,null);
+ if(!challengeId||pending?.id===challengeId)delete s.store.pendingPhoneReuse;
+ return done(true,s,context);
+}
 function mobileFinal(context,state,security){const proof=object(security),p=state.params.parameters;if(!proof.checkToken||!proof.headerAntiCheatToken||!proof.ydDeviceToken||!proof.deviceId)problem('UNAVAILABLE');const body=state.passwordMd5?{phone:state.account.phone,countrycode:state.account.countryCode,password:state.passwordMd5,secureCaptcha:'',nonce:secureHex(context),checkToken:proof.checkToken}:{ursToken:nonempty(state.store.ursLoginToken,16000),nonce:secureHex(context),checkToken:proof.checkToken};const appId=state.store.ursAppId||context.config?.ursAppId;if(!appId)problem('UNAVAILABLE');return request('/api/login/cellphone',body,context,{...state,step:'mobileFinal'},'eapi',{headers:{'Cookie':'','X-Netease-Anti-Cheat-Token':String(proof.headerAntiCheatToken),'X-Netease-Yd-Device-Token':String(proof.ydDeviceToken),'X-Netease-Login-Chain-Id':'v1_'+proof.deviceId+'_android_login_'+Date.now(),'X-Netease-NMCID':text(proof.securityCookies?.nmcid),'X-Netease-NMDI':text(proof.securityCookies?.nmdi),'X-Netease-NMTID':text(proof.securityCookies?.nmtid),'X-Netease-Without-Account':'true','X-Netease-URS-App-Id':String(appId)}});}
 function resumeFeatureEffect(state,result,context){switch(state.phase){
  case 'historyEncoded':try{return historyEncoded(context,state,result);}catch(_){state.historyNcbl={fileAccepted:false,error:'INVALID_RESPONSE'};return historyWeblog(context,state);}
  case 'webPage':if(result?.loginRequested===true)return done({status:'login_required'},state,context);if(typeof result?.cookie==='string'&&result.cookie.trim())state.store.cookie=result.cookie;return done({status:'closed'},state,context);
  case 'requestContinue':{const pending=state.nextRequest;delete state.nextRequest;return request(pending.path,pending.body,context,state,pending.mode,pending.extra);}
+ case 'ursContinue':{const pending=state.nextUrs;delete state.nextUrs;return ursRequest(pending.path,pending.parameters,pending.body,context,state,pending.host);}
  case 'securitySummary':state.summaryRequests=0;return nextSecuritySummary(context,state);
  case 'musicianSecurity':state.security=object(result);if(!state.security.checkToken||!state.security.headerAntiCheatToken)problem('UNAVAILABLE');return request('/api/nmusician/workbench/common/user/authentication',{checkToken:state.security.checkToken},context,{...state,step:'musicianAuthentication'},'eapi',{headers:{'X-Netease-Anti-Cheat-Token':String(state.security.headerAntiCheatToken)}});
  case 'mobileSecurity':state.security=object(result);return prepareDevice(context,state,'mobile');
  case 'qrSecurity':state.security=object(result);return prepareDevice(context,state,'qr');
  case 'qrScanned':{const raw=typeof result==='string'?result:result?.value||result?.text;const match=String(raw||'').match(/(?:^|[?&#])(?:codekey|key|unikey)=([^&#\s]+)/i);state.qrKey=match?decodeURIComponent(match[1]):nonempty(raw,2048);return hostEffect(context,state,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'qrSecurity');}
  case 'ursCaptcha':state.captcha=typeof result==='string'?result:nonempty(result?.validation||result?.token,20000);return continueUrs(context,state);
- case 'ursPuzzle':{const answer=object(result);if(!answer.id||!answer.question||!answer.values)problem('INVALID_RESPONSE');return ursRequest(state.ursPath,{...state.ursParameters,compId:answer.id,compQues:answer.question,compAns:JSON.stringify(answer.values)},state.ursBody,context,{...state,puzzleRetry:true});}
- case 'ursUpSms':if(result?.status==='retry'){delete state.store.ursUpSmsChallenge;state.verifyUpSms=false;delete state.captcha;return ursRequest('/uns/sdk/login/mob/sms/v1/send',{username:state.account.username},{},context,{...state,ursPhase:'send'});}if(result?.status&&result.status!=='sent')problem('INVALID_RESPONSE');state.verifyUpSms=true;return continueUrs(context,state);
+ case 'ursPuzzle':{const answer=object(result);if(!answer.id||!answer.question||!answer.values)problem('INVALID_RESPONSE');const nextParameters={...object(state.ursParameters)};delete nextParameters.compId;delete nextParameters.compQues;delete nextParameters.compAns;return ursRequest(state.ursPath,{...nextParameters,compId:answer.id,compQues:answer.question,compAns:JSON.stringify(answer.values)},state.ursBody,context,state);}
+ case 'ursUpSms':if(result?.status==='retry'){delete state.store.ursUpSmsChallenge;state.verifyUpSms=false;delete state.captcha;state.puzzleAttempts=0;state.captchaAttempts=0;return ursRequest('/uns/sdk/login/mob/sms/v1/send',{username:state.account.username},{},context,{...state,ursPhase:'send'});}if(result?.status&&result.status!=='sent')problem('INVALID_RESPONSE');state.verifyUpSms=true;return continueUrs(context,state);
  case 'webAuth':{const value=typeof result==='string'?result:result?.cookie||result?.cookies;if(typeof value!=='string')problem('INVALID_RESPONSE');installWebCookie(context,state.store,value);return request('/api/nuser/account/get',{},context,{...state,step:'webAuthAccount'},'eapi');}
  case 'cloudPicked':return cloudUploadStart(context,state,result);
  case 'cloudUploaded':{if(integer(result?.status,0,200,299)===0)problem('NETWORK');const receipt=parseJson(result.body,{});if(Number(receipt.offset)!==state.file.size)problem('INVALID_RESPONSE');return cloudInfo(context,state);}

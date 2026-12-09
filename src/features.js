@@ -12,7 +12,7 @@ const FEATURES={
  stats:['userPlayRecords','listeningStatsSummary','listeningStatsReport','listeningStatsYears','recentSongs'],
  history:['recordPlaybackStart','recordPlaybackDuration'],
  social:['shareLink','shareToTimeline','songWiki','comments','floorComments','sendComment','likeComment'],
- login:['parsePcQr','exportSession','sessionState','logout','importCookie','webLogin','loginWithMobilePassword','loginWithUpSms','accountProfile','qrKey','qrStatus','pcQrLogin','preparePcQrLoginSecurity','markPcQrScanned','authorizePcQrLogin','cancelPcQrLogin','requestMobileSmsCode','loginWithMobileSms']
+ login:['parsePcQr','exportSession','sessionState','logout','importCookie','webLogin','loginWithMobilePassword','loginWithUpSms','accountProfile','qrKey','qrStatus','pcQrLogin','preparePcQrLoginSecurity','markPcQrScanned','authorizePcQrLogin','cancelPcQrLogin','requestMobileSmsCode','loginWithMobileSms','confirmPhoneReuseLogin','cancelPhoneReuseLogin']
 };
 const WRITE_ACTIONS=new Set(['sendPrivateText','sendPrivateResource','setArtistFollowed','setPodcastSubscribed','removeDevice','revokeAuthorization','sendDeviceVerificationCode','deleteCloudSong','reportListenTogetherCommand','reportListenTogetherPlaylist','sendListenTogetherHeartbeat','endListenTogetherRoom','shareToTimeline','sendComment','likeComment','recordPlaybackStart','recordPlaybackDuration']);
 function nonempty(value,max=10000){const result=text(value,max);if(!result.trim())problem('INVALID_RESPONSE');return result;}
@@ -240,6 +240,8 @@ function commentSort(value){if(value==null)return 99;if(typeof value==='string'&
 function startFeature(params,context,state){
  const resumed=resumeEffect(params,context);if(resumed)return resumed;const f=featureParams(params),p=f.parameters,s=state||{params:f,store:newStore(context)};s.params=f;s.featureBound=true;const action=f.action;
  if(['requestMobileSmsCode','loginWithMobileSms','loginWithMobilePassword','loginWithUpSms'].includes(action))return startMobileLogin(params,context,s);
+ if(action==='confirmPhoneReuseLogin')return startConfirmPhoneReuse(params,context,s);
+ if(action==='cancelPhoneReuseLogin')return cancelPhoneReuse(params,context,s);
  if(action==='importCookie'){installWebCookie(context,s.store,nonempty(p.cookie,16000));return request('/api/w/nuser/account/get',{},context,{...s,step:'webAuthAccount'},'eapi');}
  if(action==='webLogin')return hostEffect(context,s,'web.auth',{url:'https://music.163.com/#/login',allowedHosts:['music.163.com'],cookieHosts:['music.163.com'],cookieNames:['MUSIC_U','MUSIC_A','__csrf']},'webAuth');
  if(action==='uploadCloudSong'){accountRequired(context,s.store);return p.file?cloudUploadStart(context,s,p.file):hostEffect(context,s,'files.pick',{mimeTypes:['audio/*'],multiple:false},'cloudPicked');}
@@ -384,16 +386,46 @@ function respondFeature(response,state,context){
  if(state.step==='deviceRegistered'){const body=parseResponse(response,state,context),data=object(body.data);state.store.sDeviceId=nonempty(data.sDeviceId,16000);state.store.deviceRegisteredModel=state.deviceModel;if(data.initAppBySDeviceId===true)state.store.deviceId=state.store.sDeviceId;return state.deviceAfter==='mobile'?mobileFinal(context,state,{...state.security,deviceId:state.store.deviceId,sDeviceId:state.store.sDeviceId}):qrSubmit(context,state,{...state.security,deviceId:state.store.deviceId,sDeviceId:state.store.sDeviceId});}
  if(state.step==='qrAccount'){const body=parseResponse(response,state,context);parseAccount(body,state,context);return qrSubmit(context,state,state.qrProof);}
  if(state.step==='qrSubmitted'){const body=parseResponse(response,state,context,[800]);if(Number(body.code)===800)problem('AUTH_EXPIRED');if(Number(body.code)!==200)problem('INVALID_RESPONSE');return done(state.params.action==='pcQrLogin'?{status:'scanned',platform:text(body.platform),key:state.store.pcQrKey}:state.params.action==='markPcQrScanned'?text(body.platform):true,state,context);}
- if(state.step==='mobileFinal'||state.step==='webAuthAccount'){
+ if(state.step==='phoneReuseInfo'){
+  const body=parseResponseEnvelope(response),code=Number(body.code),reuse=object(state.phoneReuse);
+  if(!reuse.id||!reuse.musicTu||!reuse.cookies)problem('UNAVAILABLE');
+  if(code!==200){
+   const message=sanitizedServiceMessage(body);
+   if(![301,401,403].includes(code)&&message)return rejectLogin(code,message,state,context,true);
+   requireResponseCode(code,[]);
+  }
+  const updates=responseCookies(response);
+  if(updates.size){
+   const merged=cookieMap(reuse.cookies);
+   for(const [key,value]of updates){if(key!=='MUSIC_U'){if(value)merged.set(key,value);else merged.delete(key);}}
+   reuse.cookies=cookieString(merged);
+   if(merged.get('MUSIC_TU'))reuse.musicTu=merged.get('MUSIC_TU');
+  }
+  const data=object(body.data);
+  const nickname=sanitizedUiText(data.nickName||data.nickname,120);
+  const rawAvatar=artwork(data.avatarImgUrl||data.avatarUrl);
+  const avatarUrl=rawAvatar&&rawAvatar.length<=2048&&!/[\p{Cc}\p{Cf}\s]/u.test(rawAvatar)?rawAvatar:null;
+  const createTime=integer(data.createTime,0,0,Number.MAX_SAFE_INTEGER)||null;
+  state.store.pendingPhoneReuse=JSON.stringify(reuse);
+  delete state.store.ursLoginToken;delete state.store.ursUpSmsChallenge;
+  return done({status:'phone_reuse_confirmation',challengeId:reuse.id,nickname,avatarUrl,createTime,message:reuse.message},state,context);
+ }
+ if(state.step==='mobileFinal'||state.step==='phoneReuseConfirm'||state.step==='webAuthAccount'){
   const body=parseResponseEnvelope(response);
-  requireResponseCode(Number(body.code),[]);
+  const code=Number(body.code);
+  if(state.step==='mobileFinal'&&code===8860)return beginPhoneReuse(response,body,state,context);
+  if((state.step==='mobileFinal'||state.step==='phoneReuseConfirm')&&code!==200&&![301,401,403].includes(code)){
+   const message=sanitizedServiceMessage(body);
+   if(message)return rejectLogin(code,message,state,context,true);
+  }
+  requireResponseCode(code,[]);
   const uid=responseAccountId(body);
   if(!uid)problem('AUTH_REQUIRED');
-  if(state.step==='mobileFinal')commitMobileCookies(response,state,context,uid);
+  if(state.step==='mobileFinal'||state.step==='phoneReuseConfirm')commitMobileCookies(response,state,context,uid);
   else commitWebCookies(response,state,context,uid);
   parseAccount(body,state,context);
-  delete state.store.ursLoginToken;delete state.store.ursUpSmsChallenge;
-  state.store.sessionType=state.step==='mobileFinal'?'Mobile':'Web';
+  delete state.store.ursLoginToken;delete state.store.ursUpSmsChallenge;delete state.store.pendingPhoneReuse;
+  state.store.sessionType=state.step==='webAuthAccount'?'Web':'Mobile';
   return done({authenticated:true,...profileData(body.profile||body.data?.profile)},state,context);
  }
  if(state.step==='homePodcast'){const body=parseResponse(response,state,context);if(String(body.program?.id)!==String(p.programId))problem('INVALID_RESPONSE');return done({tracks:[homeProgramTrack(body.program)],mediaType:'episode'},state,context);}

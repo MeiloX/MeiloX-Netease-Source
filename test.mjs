@@ -1288,5 +1288,143 @@ let networkFallback=clone(plugin['collection.saved']({type:'artist',id:'42'},clo
 for(const subscribed of [true,false]){assert.equal(value('collection.saved',{type:'playlist',id:'10'},[profile,{code:200,playlist:{...playlist(),subscribed}}]),subscribed);assert.equal(value('collection.saved',{type:'album',id:'9'},[profile,{code:200,isSub:subscribed,subscribed:!subscribed}]),subscribed);}
 for(const body of [{code:200},{code:200,playlist:null},{code:200,playlist:{...playlist(),subscribed:null}},{code:200,playlist:{...playlist(11),subscribed:true}},{code:200,playlist:playlist()}])assert.equal(drive('collection.saved',{type:'playlist',id:'10'},[profile,body]).result.error,'INVALID_RESPONSE');for(const body of [{code:200},{code:200,isSub:null},{code:200,isSub:'false',subscribed:true}])assert.equal(drive('collection.saved',{type:'album',id:'9'},[profile,body]).result.error,'INVALID_RESPONSE');
 for(const specialType of [0,5])assert.equal(drive('collection.save',{type:'playlist',id:'10',saved:true},[profile,{code:200,playlist:playlist(10,7,specialType)}]).result.error,'UNSUPPORTED');for(const value of [playlist(11,8),{...playlist(10,8),creator:null}])assert.equal(drive('collection.save',{type:'playlist',id:'10',saved:true},[profile,{code:200,playlist:value}]).result.error,'INVALID_RESPONSE');
+// URS resilience: fallback host, 12056 /comp/v1/qy query, 12025 captcha reset, 12022 up-SMS rejection, and sanitized login rejections.
+{
+ let qyCalls=0,sendCalls=0;
+ const puzzleFallback=flow('requestMobileSmsCode',{phone:'13800000000',countryCode:'86'},request=>{
+  const url=new URL(request.url),body=JSON.parse(request.body);
+  assert.equal(request.errorResponse,true);
+  if(url.pathname.endsWith('/ini')){
+   if(url.host==='sdk.reg.163.com')return {status:0,body:'',error:'NETWORK'};
+   assert.equal(url.host,'sdk2.reg.163.com');
+   return {status:200,body:'{"code":200,"data":{"appId":"fallback-app"}}'};
+  }
+  if(url.pathname.endsWith('/send')){
+   assert.equal(url.host,'sdk2.reg.163.com');
+   if(++sendCalls===1)return {status:200,body:'{"code":12056,"data":{"sid":"puzzle-sid"}}'};
+   assert.equal(body.parameters.compId,'puzzle-sid');
+   assert.equal(body.parameters.compQues,'q1');
+   assert.equal(JSON.parse(body.parameters.compAns).n,7);
+   return {status:200,body:'{"code":200,"data":{}}'};
+  }
+  if(url.pathname.endsWith('/comp/v1/qy')){
+   qyCalls++;
+   assert.equal(url.host,'sdk2.reg.163.com');
+   assert.equal(body.parameters.compId,'puzzle-sid');
+   return {status:200,body:'{"code":200,"data":{"compQues":[{"sid":"puzzle-sid","hashFunc":"SEQ_HASHCASH","args":{"puzzle":"q1","target":"ff"}}]}}'};
+  }
+  assert.fail('Unexpected URS path '+url.pathname);
+ },effect=>{
+  assert.equal(effect.type,'sdk.call');
+  assert.equal(effect.parameters.name,'netease.ursPuzzle');
+  return {id:'puzzle-sid',question:'q1',values:{pow:'00',n:7,runTimes:9,spendTime:5}};
+ },anonymous);
+ assert.equal(qyCalls,1);assert.equal(sendCalls,2);assert.equal(puzzleFallback.result.status,'sent');
+}
+{
+ let sends=0,inits=0;
+ const reinitCaptcha=flow('requestMobileSmsCode',{phone:'13800000000'},request=>{
+  const path=new URL(request.url).pathname,body=JSON.parse(request.body);
+  if(path.endsWith('/ini'))return {status:200,body:JSON.stringify({code:200,data:{appId:'reinit-app-'+(++inits)}})};
+  if(path.endsWith('/send')){
+   sends++;
+   if(sends===1)return {status:200,body:'{"code":12010,"data":{"captchaType":"1"}}'};
+   if(sends===2){assert.equal(body.body.cp,'stale-captcha');return {status:200,body:'{"code":12025,"data":{}}'};}
+   assert.equal(body.parameters.appId,'reinit-app-1');
+   assert.equal(body.body.cp,undefined);
+   return {status:200,body:'{"code":200,"data":{}}'};
+  }
+  assert.fail('Unexpected path '+path);
+ },effect=>{
+  assert.equal(effect.parameters.name,'netease.ursCaptcha');
+  return 'stale-captcha';
+ },{...clone(anonymous),storage:{ursAppId:'expired-app',ursInstallationId:'inst-1'}});
+ assert.equal(inits,1);assert.equal(sends,3);assert.equal(reinitCaptcha.result.status,'sent');
+}
+{
+ const upSmsNotReceived=flow('requestMobileSmsCode',{phone:'13800000000'},request=>{
+  const path=new URL(request.url).pathname;
+  if(path.endsWith('/ini'))return {status:200,body:'{"code":200,"data":{"appId":"up-app"}}'};
+  if(path.endsWith('/send'))return {status:200,body:'{"code":12020,"data":{"upCode":"10690163331","upMessage":"手机登录"}}'};
+  if(path.endsWith('/check'))return {status:200,body:'{"code":12022,"msg":"系统暂未收到您发送的短信"}'};
+  assert.fail('Unexpected path '+path);
+ },effect=>{
+  assert.equal(effect.type,'sms.compose');
+  return {status:'sent'};
+ },entropy);
+ assert.deepEqual(upSmsNotReceived.result,{status:'rejected',message:'系统暂未收到您发送的短信'});
+ assert(!Object.keys(upSmsNotReceived.storage).some(key=>key.startsWith('pending:')));
+}
+{
+ const ursRejectedStart=clone(plugin['feature.invoke']({feature:'login',action:'requestMobileSmsCode',parameters:{phone:'13800000000'}},{...clone(anonymous),storage:{ursAppId:'app-1',ursInstallationId:'inst-1'}}));
+ const ursRejectedOut=clone(plugin.onResponse('feature.invoke',{status:200,body:'{"code":12013,"msg":"操作过于频繁\\u0000请稍后再试"}'},ursRejectedStart.state,{...clone(anonymous),storage:{ursAppId:'app-1',ursInstallationId:'inst-1'}}));
+ assert.deepEqual(ursRejectedOut.result,{status:'rejected',message:'操作过于频繁 请稍后再试'});
+ assert.deepEqual(ursRejectedOut.diagnostic,{reason:'api-error',apiCode:12013});
+ let contSends=0;
+ const multiHop=flow('requestMobileSmsCode',{phone:'13800000000'},request=>{
+  const url=new URL(request.url);
+  if(url.pathname.endsWith('/ini'))return url.host==='sdk.reg.163.com'?{status:503,body:'<html>503</html>'}:{status:200,body:'{"code":200,"data":{"appId":"cont-app"}}'};
+  if(url.pathname.endsWith('/send'))return ++contSends===1?{status:200,body:'{"code":12025,"data":{}}'}:contSends===2?{status:200,body:'{"code":12056,"data":{}}'}:{status:200,body:'{"code":200,"data":{}}'};
+  if(url.pathname.endsWith('/comp/v1/qy'))return {status:200,body:'{"code":200,"data":{"compQues":[{"sid":"s","hashFunc":"SEQ_HASHCASH","args":{"puzzle":"p","target":"ff"}}]}}'};
+  assert.fail('Unexpected '+url.href);
+ },effect=>{
+  assert.equal(effect.parameters.name,'netease.ursPuzzle');
+  return {id:'s',question:'p',values:{pow:'00',n:1,runTimes:1,spendTime:1}};
+ },anonymous);
+ assert(multiHop.effects.some(effect=>effect.type==='source.continue'));assert.equal(multiHop.result.status,'sent');
+ const reuseRejected=clone(plugin.onResponse('feature.invoke',{
+  status:200,body:'{"code":8860,"message":"请确认是否本人账号"}',setCookies:['MUSIC_U=denied-reuse; Path=/'],
+ },incomingSmsFinal.state,incomingSmsPendingContext));
+ assert.deepEqual(reuseRejected.result,{status:'rejected',message:'请确认是否本人账号'});
+ assert.deepEqual(reuseRejected.diagnostic,{reason:'api-error',apiCode:8860});
+ assert.equal(reuseRejected.storage.cookie,'MUSIC_U=previous-session');
+ assert.equal(reuseRejected.storage.ursLoginToken,undefined);
+ assert.equal(reuseRejected.storage[incomingSmsPlanKey],undefined);
+ // 8860 with MUSIC_TU triggers secondary phone reuse confirmation and commits only after explicit confirm.
+ const reuseInfoReq=clone(plugin.onResponse('feature.invoke',{
+  status:200,body:'{"code":8860,"message":"请确认是否本人账号"}',
+  setCookies:['MUSIC_TU=tu-challenge-1; Path=/','__csrf=tu-csrf-1; Path=/','MUSIC_U=unconfirmed-ignored; Path=/'],
+ },incomingSmsFinal.state,incomingSmsPendingContext));
+ assert(reuseInfoReq.request.url.endsWith('/eapi/login/cellphone/twice/used/user/get'));
+ assert.equal(reuseInfoReq.request.headers['x-music-tu'],'tu-challenge-1');
+ assert(reuseInfoReq.request.headers.Cookie.includes('MUSIC_TU=tu-challenge-1'));
+ assert(!reuseInfoReq.request.headers.Cookie.includes('MUSIC_U='));
+ const reuseReady=clone(plugin.onResponse('feature.invoke',{
+  status:200,body:JSON.stringify({code:200,data:{nickName:'回收号昵称\u0000',avatarImgUrl:'http://p1.music.126.net/a.jpg',createTime:1700000000000}}),
+ },reuseInfoReq.state,incomingSmsPendingContext));
+ assert.equal(reuseReady.result.status,'phone_reuse_confirmation');
+ assert.equal(reuseReady.result.nickname,'回收号昵称');
+ assert.equal(reuseReady.result.avatarUrl,'https://p1.music.126.net/a.jpg');
+ const reuseBadAvatar=clone(plugin.onResponse('feature.invoke',{
+  status:200,body:JSON.stringify({code:200,data:{nickName:'回收号昵称',avatarImgUrl:'https://p1.music.126.net/a\nb.jpg',createTime:1700000000000}}),
+ },reuseInfoReq.state,incomingSmsPendingContext));
+ assert.equal(reuseBadAvatar.result.status,'phone_reuse_confirmation');
+ assert.equal(reuseBadAvatar.result.avatarUrl,null);
+ assert.equal(reuseReady.result.createTime,1700000000000);
+ assert.equal(reuseReady.result.message,'请确认是否本人账号');
+ assert.equal(reuseReady.storage.cookie,'MUSIC_U=previous-session');
+ assert.equal(reuseReady.storage.ursLoginToken,undefined);
+ assert(reuseReady.storage.pendingPhoneReuse);
+ const reuseContext={...clone(incomingSmsPendingContext),storage:clone(reuseReady.storage)};
+ const reuseCancel=clone(plugin['feature.invoke']({feature:'login',action:'cancelPhoneReuseLogin',parameters:{challengeId:reuseReady.result.challengeId}},reuseContext));
+ assert.equal(reuseCancel.result,true);
+ assert.equal(reuseCancel.storage.cookie,'MUSIC_U=previous-session');
+ assert.equal(reuseCancel.storage.pendingPhoneReuse,undefined);
+ const reuseConfirmReq=clone(plugin['feature.invoke']({feature:'login',action:'confirmPhoneReuseLogin',parameters:{challengeId:reuseReady.result.challengeId}},reuseContext));
+ assert(reuseConfirmReq.request.url.endsWith('/eapi/login/cellphone/twice/used/confirm'));
+ assert.equal(reuseConfirmReq.request.headers['x-music-tu'],'tu-challenge-1');
+ assert(reuseConfirmReq.request.headers.Cookie.includes('MUSIC_TU=tu-challenge-1'));
+ assert(!reuseConfirmReq.request.headers.Cookie.includes('MUSIC_U='));
+ const reuseConfirmed=clone(plugin.onResponse('feature.invoke',{
+  status:200,
+  setCookies:['MUSIC_U=confirmed-reuse-session; Path=/','__csrf=confirmed-csrf; Path=/'],
+  headers:{'x-refresh-token':'refresh-reuse'},
+  body:JSON.stringify({code:200,account:{id:886001},profile:{userId:886001,nickname:'回收号昵称',avatarUrl:'https://p1.music.126.net/a.jpg'}}),
+ },reuseConfirmReq.state,reuseContext));
+ assert.equal(reuseConfirmed.result.authenticated,true);
+ assert(reuseConfirmed.storage.cookie.includes('MUSIC_U=confirmed-reuse-session'));
+ assert.equal(reuseConfirmed.storage.sessionType,'Mobile');
+ assert.equal(reuseConfirmed.storage.pendingPhoneReuse,undefined);
+}
 for(const operation of manifest.capabilities)assert.equal(typeof plugin[operation],'function',operation);
 console.log('NetEase source offline contract tests passed.');
