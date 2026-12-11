@@ -70,6 +70,13 @@ function clearAccountFields(store){
 }
 function newStore(context){
  const store={...object(context.storage)},header=cookie(context,store),owner=token(header,'MUSIC_U');
+ if(context.readOnlyStorage!==true){
+  // Earlier versions kept these continuations, including SMS codes, in storage.
+  for(const key of Object.keys(store)){
+   if(!key.startsWith('pending:login:'))continue;
+   for(const action of MOBILE_LOGIN_ACTIONS)if(key.startsWith(planKey('login',action)))delete store[key];
+  }
+ }
  if(store.credentialOwner===owner){
   if(!owner&&has(store,'cookie'))store.cookie=header;
   return store;

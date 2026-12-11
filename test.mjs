@@ -725,6 +725,34 @@ const mobileUserAgentPrefix=`NeteaseMusic/${mobileClient.appver}.${mobileClient.
 function assertMobileClientCookies(header){
  for(const [key,value] of Object.entries(mobileClient))assert(header.split('; ').includes(`${key}=${value}`));
 }
+const oldLoginNonce='f'.repeat(32)+'_9007199254740991';
+const oldMobileActions=['requestMobileSmsCode','loginWithMobileSms','loginWithMobilePassword','loginWithUpSms'];
+const oldSmsCode='010101',oldSmsPhone='2025550100',oldSmsCountryCode='1',oldSmsUsername=oldSmsCountryCode+'-'+oldSmsPhone;
+const oldMobilePlans=Object.fromEntries(oldMobileActions.map(action=>[
+ `pending:login:${action}:${oldLoginNonce}`,
+ JSON.stringify({
+  params:{feature:'login',action,parameters:{phone:oldSmsPhone,countryCode:oldSmsCountryCode,...(action==='loginWithMobileSms'?{code:oldSmsCode}:{})}},
+  ...(action==='loginWithMobileSms'?{
+   featureBound:true,account:{phone:oldSmsPhone,countryCode:oldSmsCountryCode,username:oldSmsUsername},puzzleAttempts:0,
+   ursPhase:'verify',step:'urs',ursHost:'sdk.reg.163.com',ursPath:'/uns/sdk/login/mob/sms/v1/login',
+   ursParameters:{username:oldSmsUsername,smsCode:oldSmsCode},ursBody:{},segmentRequests:1,phase:'mobileSecurity',
+  }:{}),nonce:oldLoginNonce,expiresAt:Date.now()+300000,
+ }),
+]));
+const retainedPlans={
+ [`pending:login:webLogin:${oldLoginNonce}`]:'web-login-plan',
+ [`pending:login:loginWithMobileSmsOther:${oldLoginNonce}`]:'unrelated-plan',
+ [`pending:security:beginPhoneBinding:${oldLoginNonce}`]:'phone-binding-plan',
+ pendingPhoneReuse:'phone-reuse-challenge',
+};
+const oldLoginStorage=Object.freeze({...oldMobilePlans,...retainedPlans,cookie:'MUSIC_U=fixture-session',credentialOwner:'fixture-session',credentialAccountId:'7',sessionType:'Mobile'});
+const readOnlySession=clone(plugin['feature.invoke']({feature:'login',action:'sessionState',parameters:{}},{...signed,storage:oldLoginStorage,readOnlyStorage:true}));
+assert.deepEqual(readOnlySession,{result:{authenticated:true,kind:'mobile'}});
+const migratedLoginStorage=drive('account.get',{},[profile],{...signed,storage:oldLoginStorage}).result.storage;
+for(const key of Object.keys(oldMobilePlans))assert.equal(migratedLoginStorage[key],undefined);
+for(const [key,value] of Object.entries(retainedPlans))assert.equal(migratedLoginStorage[key],value);
+assert.equal(migratedLoginStorage.cookie,oldLoginStorage.cookie);
+assert.equal(migratedLoginStorage.sessionType,oldLoginStorage.sessionType);
 const incomingSmsParameters={phone:'2025550100',countryCode:'1',code:'123456'};
 const incomingSmsContext={
  ...clone(entropy),
