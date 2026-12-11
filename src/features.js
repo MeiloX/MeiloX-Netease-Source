@@ -239,7 +239,7 @@ function commentCursor(p){
 function commentSort(value){if(value==null)return 99;if(typeof value==='string'&&has({recommended:99,hot:2,time:3},value))return {recommended:99,hot:2,time:3}[value];const result=Number(value);if(![1,2,3,99].includes(result))problem('INVALID_RESPONSE');return result;}
 function startFeature(params,context,state){
  const resumed=resumeEffect(params,context);if(resumed)return resumed;const f=featureParams(params),p=f.parameters,s=state||{params:f,store:newStore(context)};s.params=f;s.featureBound=true;const action=f.action;
- if(['requestMobileSmsCode','loginWithMobileSms','loginWithMobilePassword','loginWithUpSms'].includes(action))return startMobileLogin(params,context,s);
+ if(isMobileLogin(f))return startMobileLogin(params,context,s);
  if(action==='confirmPhoneReuseLogin')return startConfirmPhoneReuse(params,context,s);
  if(action==='cancelPhoneReuseLogin')return cancelPhoneReuse(params,context,s);
  if(action==='importCookie'){installWebCookie(context,s.store,nonempty(p.cookie,16000));return request('/api/w/nuser/account/get',{},context,{...s,step:'webAuthAccount'},'eapi');}
@@ -385,7 +385,15 @@ function respondFeature(response,state,context){
  if(state.step==='urs')return respondUrs(response,state,context);
  if(state.step==='deviceRegistered'){const body=parseResponse(response,state,context),data=object(body.data);state.store.sDeviceId=nonempty(data.sDeviceId,16000);state.store.deviceRegisteredModel=state.deviceModel;if(data.initAppBySDeviceId===true)state.store.deviceId=state.store.sDeviceId;return state.deviceAfter==='mobile'?mobileFinal(context,state,{...state.security,deviceId:state.store.deviceId,sDeviceId:state.store.sDeviceId}):qrSubmit(context,state,{...state.security,deviceId:state.store.deviceId,sDeviceId:state.store.sDeviceId});}
  if(state.step==='qrAccount'){const body=parseResponse(response,state,context);parseAccount(body,state,context);return qrSubmit(context,state,state.qrProof);}
- if(state.step==='qrSubmitted'){const body=parseResponse(response,state,context,[800]);if(Number(body.code)===800)problem('AUTH_EXPIRED');if(Number(body.code)!==200)problem('INVALID_RESPONSE');return done(state.params.action==='pcQrLogin'?{status:'scanned',platform:text(body.platform),key:state.store.pcQrKey}:state.params.action==='markPcQrScanned'?text(body.platform):true,state,context);}
+ if(state.step==='qrSubmitted'){
+  const body=parseResponseEnvelope(response),code=Number(body.code);
+  if(code===800)problem('AUTH_EXPIRED');
+  if(code===8821)problem('VERIFICATION_REQUIRED','api-error',code);
+  requireResponseCode(code,[]);
+  if(code!==200)problem('INVALID_RESPONSE');
+  mergeCookies(state.store,response,context);
+  return done(action==='pcQrLogin'?{status:'scanned',platform:text(body.platform),key:state.store.pcQrKey}:action==='markPcQrScanned'?text(body.platform):true,state,context);
+ }
  if(state.step==='phoneReuseInfo'){
   const body=parseResponseEnvelope(response),code=Number(body.code),reuse=object(state.phoneReuse);
   if(!reuse.id||!reuse.musicTu||!reuse.cookies)problem('UNAVAILABLE');
@@ -413,6 +421,7 @@ function respondFeature(response,state,context){
  if(state.step==='mobileFinal'||state.step==='phoneReuseConfirm'||state.step==='webAuthAccount'){
   const body=parseResponseEnvelope(response);
   const code=Number(body.code);
+  if(state.step==='mobileFinal'&&code===8821)return rejectLogin(code,'网易云音乐要求安全验证，请先在网易云音乐客户端完成验证，再重新登录。',state,context);
   if(state.step==='mobileFinal'&&code===8860)return beginPhoneReuse(response,body,state,context);
   if((state.step==='mobileFinal'||state.step==='phoneReuseConfirm')&&code!==200&&![301,401,403].includes(code)){
    const message=sanitizedServiceMessage(body);

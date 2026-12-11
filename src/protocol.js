@@ -213,9 +213,9 @@ function done(result,state,context){
 }
 const MOBILE_PROFILE={
  os:'android',
- appver:'9.6.36',
- versioncode:'9006036',
- buildver:'261125145047',
+ appver:'9.6.43',
+ versioncode:'9006043',
+ buildver:'261210174633',
  channel:'netease',
  packageType:'release'
 };

@@ -215,9 +215,9 @@ function done(result,state,context){
 }
 const MOBILE_PROFILE={
  os:'android',
- appver:'9.6.36',
- versioncode:'9006036',
- buildver:'261125145047',
+ appver:'9.6.43',
+ versioncode:'9006043',
+ buildver:'261210174633',
  channel:'netease',
  packageType:'release'
 };
@@ -793,12 +793,19 @@ function secureHex(context,index=0){const input=String(context.secureRandomBase6
 function utf8Bytes(value){const output=[];for(const char of value){const cp=char.codePointAt(0);if(cp<128)output.push(cp);else if(cp<2048)output.push(192|cp>>6,128|cp&63);else if(cp<65536)output.push(224|cp>>12,128|cp>>6&63,128|cp&63);else output.push(240|cp>>18,128|cp>>12&63,128|cp>>6&63,128|cp&63);}return output;}
 function md5(value){const bytes=utf8Bytes(value),length=bytes.length*8;bytes.push(128);while(bytes.length%64!==56)bytes.push(0);for(let i=0;i<8;i++)bytes.push(i<4?(length>>>i*8)&255:Math.floor(length/4294967296)>>>((i-4)*8)&255);let h=[0x67452301,0xefcdab89,0x98badcfe,0x10325476];const shifts=[[7,12,17,22],[5,9,14,20],[4,11,16,23],[6,10,15,21]];for(let base=0;base<bytes.length;base+=64){const words=[];for(let i=0;i<16;i++)words.push(bytes[base+i*4]|bytes[base+i*4+1]<<8|bytes[base+i*4+2]<<16|bytes[base+i*4+3]<<24);let[a,b,c,d]=h;for(let i=0;i<64;i++){let f,g;if(i<16){f=b&c|~b&d;g=i;}else if(i<32){f=d&b|~d&c;g=(5*i+1)%16;}else if(i<48){f=b^c^d;g=(3*i+5)%16;}else{f=c^(b|~d);g=7*i%16;}const x=(a+f+words[g]+Math.floor(Math.abs(Math.sin(i+1))*4294967296))|0,shift=shifts[i>>4][i%4],next=(b+((x<<shift)|(x>>>(32-shift))))|0;a=d;d=c;c=b;b=next;}h=[(h[0]+a)|0,(h[1]+b)|0,(h[2]+c)|0,(h[3]+d)|0];}return h.flatMap(value=>[0,8,16,24].map(shift=>(value>>>shift&255).toString(16).padStart(2,'0'))).join('');}
 function planKey(feature,action){return 'pending:'+feature+':'+action+':';}
-function hostEffect(context,state,type,parameters,phase){const continuation=persistPlan(planKey(state.params.feature,state.params.action),context,state,{phase});return done({hostEffect:{type,parameters},continuation},state,context);}
+const MOBILE_LOGIN_ACTIONS=new Set(['requestMobileSmsCode','loginWithMobileSms','loginWithMobilePassword','loginWithUpSms']);
+function isMobileLogin(params){return params.feature==='login'&&MOBILE_LOGIN_ACTIONS.has(params.action);}
+function hostEffect(context,state,type,parameters,phase){
+ const {feature,action}=state.params;
+ // The executor keeps mobile login continuations, including one-time credentials, in memory.
+ const continuation=persistPlan(planKey(feature,action),context,state,{phase},isMobileLogin(state.params)||context.readOnlyStorage===true);
+ return done({hostEffect:{type,parameters},continuation},state,context);
+}
 function resumeEffect(params,context){
  const f=featureParams(params),continuation=object(f.parameters.$continuation);
  if(!Object.keys(continuation).length)return null;
  const phoneBinding=f.feature==='security'&&PHONE_BINDING_ACTIONS.has(f.action);
- const state=continuationState(context,continuation,planKey(f.feature,f.action),phoneBinding||context.readOnlyStorage===true);
+ const state=continuationState(context,continuation,planKey(f.feature,f.action),phoneBinding||isMobileLogin(f)||context.readOnlyStorage===true);
  const now=Date.now();
  if(state.nonce!==continuation.state?.nonce||state.expiresAt<now||state.params?.feature!==f.feature||state.params?.action!==f.action)problem('UNAVAILABLE');
  if(phoneBinding){
@@ -916,7 +923,7 @@ function respondUrs(response,state,context){
  }
  if(state.ursPhase==='initialize'){state.store.ursAppId=nonempty(data.appId,1000);return continueUrs(context,state);}
  if(state.ursPhase==='send')return done({status:'sent'},state,context);
- state.store.ursLoginToken=nonempty(data.token,16000);
+ state.ursLoginToken=nonempty(data.token,16000);
  return hostEffect(context,state,'sdk.call',{name:'netease.securityHeaders',arguments:{}},'mobileSecurity');
 }
 function phoneReuseHeaders(reuse){
@@ -969,7 +976,15 @@ function cancelPhoneReuse(params,context,state){
  if(!challengeId||pending?.id===challengeId)delete s.store.pendingPhoneReuse;
  return done(true,s,context);
 }
-function mobileFinal(context,state,security){const proof=object(security),p=state.params.parameters;if(!proof.checkToken||!proof.headerAntiCheatToken||!proof.ydDeviceToken||!proof.deviceId)problem('UNAVAILABLE');const body=state.passwordMd5?{phone:state.account.phone,countrycode:state.account.countryCode,password:state.passwordMd5,secureCaptcha:'',nonce:secureHex(context),checkToken:proof.checkToken}:{ursToken:nonempty(state.store.ursLoginToken,16000),nonce:secureHex(context),checkToken:proof.checkToken};const appId=state.store.ursAppId||context.config?.ursAppId;if(!appId)problem('UNAVAILABLE');return request('/api/login/cellphone',body,context,{...state,step:'mobileFinal'},'eapi',{headers:{'Cookie':'','X-Netease-Anti-Cheat-Token':String(proof.headerAntiCheatToken),'X-Netease-Yd-Device-Token':String(proof.ydDeviceToken),'X-Netease-Login-Chain-Id':'v1_'+proof.deviceId+'_android_login_'+Date.now(),'X-Netease-NMCID':text(proof.securityCookies?.nmcid),'X-Netease-NMDI':text(proof.securityCookies?.nmdi),'X-Netease-NMTID':text(proof.securityCookies?.nmtid),'X-Netease-Without-Account':'true','X-Netease-URS-App-Id':String(appId)}});}
+function mobileFinal(context,state,security){
+ const proof=object(security);
+ if(!proof.checkToken||!proof.headerAntiCheatToken||!proof.ydDeviceToken||!proof.deviceId)problem('UNAVAILABLE');
+ const body=state.passwordMd5?{phone:state.account.phone,countrycode:state.account.countryCode,password:state.passwordMd5,secureCaptcha:''}:{ursToken:nonempty(state.ursLoginToken,16000)};
+ delete state.ursLoginToken;
+ const appId=state.store.ursAppId||context.config?.ursAppId;
+ if(!appId)problem('UNAVAILABLE');
+ return request('/api/login/cellphone',{...body,nonce:secureHex(context),checkToken:proof.checkToken},context,{...state,step:'mobileFinal'},'eapi',{headers:{'Cookie':'','X-Netease-Anti-Cheat-Token':String(proof.headerAntiCheatToken),'X-Netease-Yd-Device-Token':String(proof.ydDeviceToken),'X-Netease-Login-Chain-Id':'v1_'+proof.deviceId+'_android_login_'+Date.now(),'X-Netease-NMCID':text(proof.securityCookies?.nmcid),'X-Netease-NMDI':text(proof.securityCookies?.nmdi),'X-Netease-NMTID':text(proof.securityCookies?.nmtid),'X-Netease-Without-Account':'true','X-Netease-URS-App-Id':String(appId)}});
+}
 function resumeFeatureEffect(state,result,context){switch(state.phase){
  case 'historyEncoded':try{return historyEncoded(context,state,result);}catch(_){state.historyNcbl={fileAccepted:false,error:'INVALID_RESPONSE'};return historyWeblog(context,state);}
  case 'webPage':if(result?.loginRequested===true)return done({status:'login_required'},state,context);if(typeof result?.cookie==='string'&&result.cookie.trim())state.store.cookie=result.cookie;return done({status:'closed'},state,context);
@@ -1322,7 +1337,7 @@ function commentCursor(p){
 function commentSort(value){if(value==null)return 99;if(typeof value==='string'&&has({recommended:99,hot:2,time:3},value))return {recommended:99,hot:2,time:3}[value];const result=Number(value);if(![1,2,3,99].includes(result))problem('INVALID_RESPONSE');return result;}
 function startFeature(params,context,state){
  const resumed=resumeEffect(params,context);if(resumed)return resumed;const f=featureParams(params),p=f.parameters,s=state||{params:f,store:newStore(context)};s.params=f;s.featureBound=true;const action=f.action;
- if(['requestMobileSmsCode','loginWithMobileSms','loginWithMobilePassword','loginWithUpSms'].includes(action))return startMobileLogin(params,context,s);
+ if(isMobileLogin(f))return startMobileLogin(params,context,s);
  if(action==='confirmPhoneReuseLogin')return startConfirmPhoneReuse(params,context,s);
  if(action==='cancelPhoneReuseLogin')return cancelPhoneReuse(params,context,s);
  if(action==='importCookie'){installWebCookie(context,s.store,nonempty(p.cookie,16000));return request('/api/w/nuser/account/get',{},context,{...s,step:'webAuthAccount'},'eapi');}
@@ -1468,7 +1483,15 @@ function respondFeature(response,state,context){
  if(state.step==='urs')return respondUrs(response,state,context);
  if(state.step==='deviceRegistered'){const body=parseResponse(response,state,context),data=object(body.data);state.store.sDeviceId=nonempty(data.sDeviceId,16000);state.store.deviceRegisteredModel=state.deviceModel;if(data.initAppBySDeviceId===true)state.store.deviceId=state.store.sDeviceId;return state.deviceAfter==='mobile'?mobileFinal(context,state,{...state.security,deviceId:state.store.deviceId,sDeviceId:state.store.sDeviceId}):qrSubmit(context,state,{...state.security,deviceId:state.store.deviceId,sDeviceId:state.store.sDeviceId});}
  if(state.step==='qrAccount'){const body=parseResponse(response,state,context);parseAccount(body,state,context);return qrSubmit(context,state,state.qrProof);}
- if(state.step==='qrSubmitted'){const body=parseResponse(response,state,context,[800]);if(Number(body.code)===800)problem('AUTH_EXPIRED');if(Number(body.code)!==200)problem('INVALID_RESPONSE');return done(state.params.action==='pcQrLogin'?{status:'scanned',platform:text(body.platform),key:state.store.pcQrKey}:state.params.action==='markPcQrScanned'?text(body.platform):true,state,context);}
+ if(state.step==='qrSubmitted'){
+  const body=parseResponseEnvelope(response),code=Number(body.code);
+  if(code===800)problem('AUTH_EXPIRED');
+  if(code===8821)problem('VERIFICATION_REQUIRED','api-error',code);
+  requireResponseCode(code,[]);
+  if(code!==200)problem('INVALID_RESPONSE');
+  mergeCookies(state.store,response,context);
+  return done(action==='pcQrLogin'?{status:'scanned',platform:text(body.platform),key:state.store.pcQrKey}:action==='markPcQrScanned'?text(body.platform):true,state,context);
+ }
  if(state.step==='phoneReuseInfo'){
   const body=parseResponseEnvelope(response),code=Number(body.code),reuse=object(state.phoneReuse);
   if(!reuse.id||!reuse.musicTu||!reuse.cookies)problem('UNAVAILABLE');
@@ -1496,6 +1519,7 @@ function respondFeature(response,state,context){
  if(state.step==='mobileFinal'||state.step==='phoneReuseConfirm'||state.step==='webAuthAccount'){
   const body=parseResponseEnvelope(response);
   const code=Number(body.code);
+  if(state.step==='mobileFinal'&&code===8821)return rejectLogin(code,'网易云音乐要求安全验证，请先在网易云音乐客户端完成验证，再重新登录。',state,context);
   if(state.step==='mobileFinal'&&code===8860)return beginPhoneReuse(response,body,state,context);
   if((state.step==='mobileFinal'||state.step==='phoneReuseConfirm')&&code!==200&&![301,401,403].includes(code)){
    const message=sanitizedServiceMessage(body);
