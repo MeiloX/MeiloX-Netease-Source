@@ -26,7 +26,7 @@ if(process.argv.slice(2).length){
  assertLargeJSON(scope);const metadataScope=vm.createContext({Date});vm.runInContext(readFileSync(new URL('index.js',import.meta.url),'utf8'),metadataScope);assertInterfaceMetadata(metadataScope.sourcePlugin);console.log('NetEase large JSON and interface metadata heap regressions passed.');process.exit(0);
 }
 const manifest=JSON.parse(readFileSync(new URL('manifest.json',import.meta.url)));
-assert.equal(manifest.catalogBatchSize,1000);assert.deepEqual(manifest.discardStorageKeys,['playlistShuffleSnapshot','officialShuffleState','accountKey','userId','profile','playlistMetadata','playlistMetadataInfo']);assert.deepEqual(manifest.sessionKeys,['cookie','sessionType']);assert.deepEqual(manifest.sessionCookieNames,{cookie:['MUSIC_U']});
+assert.equal(manifest.catalogBatchSize,1000);assert.deepEqual(manifest.discardStorageKeys,['playlistShuffleSnapshot','officialShuffleState','accountKey','userId','profile','playlistMetadata','playlistMetadataInfo','ursLoginToken']);assert.deepEqual(manifest.sessionKeys,['cookie','sessionType']);assert.deepEqual(manifest.sessionCookieNames,{cookie:['MUSIC_U']});
 assert(!manifest.concurrentReadOperations.includes('account.get'));
 for(const operation of manifest.concurrentReadOperations){assert(manifest.capabilities.includes(operation));assert(!['track.like','collection.save','playlist.create','playlist.update','playlist.delete','playlist.addTracks','playlist.removeTracks','playlist.reorderTracks'].includes(operation));}
 for(const [feature,actions]of Object.entries(manifest.concurrentReadFeatures))for(const action of actions)assert(manifest.features[feature].includes(action));
@@ -443,7 +443,7 @@ const password=flow('loginWithMobilePassword',{phone:'13800000000',countryCode:'
  return {status:200,body:JSON.stringify(profile),setCookies:['MUSIC_U=new-session; Path=/','MUSIC_A=mobile-anon; Path=/','__csrf=mobile-csrf; Path=/'],headers:{'X-Refresh-Token':'mobile-refresh'}};
 },effect=>{assert.equal(effect.type,'sdk.call');assert.equal(effect.parameters.name,'netease.securityHeaders');return security;},anonymous);
 assert.equal(password.result.id,'7');assert(password.storage.cookie.includes('MUSIC_U=new-session'));assert.equal(password.storage.csrf,'mobile-csrf');assert.equal(password.storage.musicA,'mobile-anon');assert.equal(password.storage.refreshToken,'mobile-refresh');assert.equal(password.storage.sessionType,'Mobile');assert(!Object.values(password.storage).some(value=>String(value).includes('password')));
-let smsSends=0;
+let smsSends=0,outgoingSmsFinal,outgoingSmsContext;
 const sms=flow('requestMobileSmsCode',{phone:'13800000000',countryCode:'86'},request=>{
  const path=new URL(request.url).pathname;
  if(path.endsWith('/ini'))return {status:200,body:'{"code":200,"data":{"appId":"fixture-app-id"}}'};
@@ -455,7 +455,12 @@ const sms=flow('requestMobileSmsCode',{phone:'13800000000',countryCode:'86'},req
  if(effect.type==='sms.compose'){assert.equal(effect.parameters.destination,'10690000');return {launched:true};}
  if(effect.parameters.name==='netease.ursCaptcha')return 'validated-captcha';
  assert.equal(effect.parameters.name,'netease.securityHeaders');return security;
-},entropy);
+},entropy,(frame,context)=>{
+ if(frame.state?.step==='mobileFinal'){
+  outgoingSmsFinal=clone(frame);
+  outgoingSmsContext=clone(context);
+ }
+});
 assert.equal(sms.result.id,'7');assert(sms.storage.cookie.includes('MUSIC_U=sms-session'));assert.equal(sms.storage.ursLoginToken,undefined);assert.equal(sms.storage.ursUpSmsChallenge,undefined);
 const unconfirmedQr=value('feature.invoke',{feature:'login',action:'qrStatus',parameters:{key:'pending'}},[{code:801}],signed);assert.equal(unconfirmedQr.authenticated,false);
 const pcQr=flow('authorizePcQrLogin',{key:'pc-key'},request=>{const path=new URL(request.url).pathname;if(path.endsWith('/nuser/account/get'))return {status:200,body:JSON.stringify(profile)};const body=JSON.parse(request.body);assert.equal(body.userid,'7');assert.equal(body.type,'2');assert.equal(body.checkToken,'proof');return {status:200,body:'{"code":200}'};},()=>security,entropy);assert.equal(pcQr.result,true);assert.equal(pcQr.requests.length,2);
@@ -715,17 +720,45 @@ assert.deepEqual(wiki.result.result.similarSongs,[{id:'43',title:'Similar song',
 assert.equal(value('feature.invoke',wikiParams,[wikiBody,{code:200,songs:[{...alternateOrigin,id:43}],privileges:[{id:43,cs:true}]}],anonymous).similarSongs[0].hasAlternateVersion,undefined);
 assert.equal(value('feature.invoke',wikiParams,[wikiBody,{code:500}],anonymous).similarSongs[0].id,'43');
 // Mobile telemetry keeps protocol and HTTP in the source; the SDK only encodes bytes.
-const mobileClient={appver:'9.6.36',versioncode:'9006036',buildver:'261125145047',channel:'netease'};
+const mobileClient={appver:'9.6.43',versioncode:'9006043',buildver:'261210174633',channel:'netease'};
 const mobileUserAgentPrefix=`NeteaseMusic/${mobileClient.appver}.${mobileClient.buildver}(${mobileClient.versioncode});`;
 function assertMobileClientCookies(header){
  for(const [key,value] of Object.entries(mobileClient))assert(header.split('; ').includes(`${key}=${value}`));
 }
+const oldLoginNonce='f'.repeat(32)+'_9007199254740991';
+const oldMobileActions=['requestMobileSmsCode','loginWithMobileSms','loginWithMobilePassword','loginWithUpSms'];
+const oldSmsCode='010101',oldSmsPhone='2025550100',oldSmsCountryCode='1',oldSmsUsername=oldSmsCountryCode+'-'+oldSmsPhone;
+const oldMobilePlans=Object.fromEntries(oldMobileActions.map(action=>[
+ `pending:login:${action}:${oldLoginNonce}`,
+ JSON.stringify({
+  params:{feature:'login',action,parameters:{phone:oldSmsPhone,countryCode:oldSmsCountryCode,...(action==='loginWithMobileSms'?{code:oldSmsCode}:{})}},
+  ...(action==='loginWithMobileSms'?{
+   featureBound:true,account:{phone:oldSmsPhone,countryCode:oldSmsCountryCode,username:oldSmsUsername},puzzleAttempts:0,
+   ursPhase:'verify',step:'urs',ursHost:'sdk.reg.163.com',ursPath:'/uns/sdk/login/mob/sms/v1/login',
+   ursParameters:{username:oldSmsUsername,smsCode:oldSmsCode},ursBody:{},segmentRequests:1,phase:'mobileSecurity',
+  }:{}),nonce:oldLoginNonce,expiresAt:Date.now()+300000,
+ }),
+]));
+const retainedPlans={
+ [`pending:login:webLogin:${oldLoginNonce}`]:'web-login-plan',
+ [`pending:login:loginWithMobileSmsOther:${oldLoginNonce}`]:'unrelated-plan',
+ [`pending:security:beginPhoneBinding:${oldLoginNonce}`]:'phone-binding-plan',
+ pendingPhoneReuse:'phone-reuse-challenge',
+};
+const oldLoginStorage=Object.freeze({...oldMobilePlans,...retainedPlans,cookie:'MUSIC_U=fixture-session',credentialOwner:'fixture-session',credentialAccountId:'7',sessionType:'Mobile'});
+const readOnlySession=clone(plugin['feature.invoke']({feature:'login',action:'sessionState',parameters:{}},{...signed,storage:oldLoginStorage,readOnlyStorage:true}));
+assert.deepEqual(readOnlySession,{result:{authenticated:true,kind:'mobile'}});
+const migratedLoginStorage=drive('account.get',{},[profile],{...signed,storage:oldLoginStorage}).result.storage;
+for(const key of Object.keys(oldMobilePlans))assert.equal(migratedLoginStorage[key],undefined);
+for(const [key,value] of Object.entries(retainedPlans))assert.equal(migratedLoginStorage[key],value);
+assert.equal(migratedLoginStorage.cookie,oldLoginStorage.cookie);
+assert.equal(migratedLoginStorage.sessionType,oldLoginStorage.sessionType);
 const incomingSmsParameters={phone:'2025550100',countryCode:'1',code:'123456'};
 const incomingSmsContext={
  ...clone(entropy),
  storage:{cookie:'MUSIC_U=previous-session',sessionType:'Mobile',ursAppId:'sms-app',ursInstallationId:'sms-installation'},
 };
-let incomingSmsFinal,incomingSmsPendingContext;
+let incomingSmsFinal,incomingSmsPendingContext,incomingSmsSecurity,incomingSmsDevice;
 const incomingSms=flow('loginWithMobileSms',incomingSmsParameters,request=>{
  const path=new URL(request.url).pathname;
  const body=JSON.parse(request.body);
@@ -756,10 +789,19 @@ const incomingSms=flow('loginWithMobileSms',incomingSmsParameters,request=>{
  assert.equal(effect.parameters.name,'netease.securityHeaders');
  return {...security,sDeviceId:''};
 },incomingSmsContext,(frame,context)=>{
+ if(frame.result?.hostEffect?.parameters?.name==='netease.securityHeaders'){
+  incomingSmsSecurity=clone(frame);
+  assert.equal(frame.result.continuation.inline.ursLoginToken,'incoming-sms-proof');
+  assert.equal(frame.result.continuation.key,undefined);
+  assert(!Object.keys(frame.storage).some(key=>key.startsWith('pending:login:')));
+  assert(!JSON.stringify(frame.storage).includes('incoming-sms-proof'));
+  assert(!JSON.stringify(frame.storage).includes(incomingSmsParameters.code));
+ }
  if(frame.state?.step==='mobileFinal'){
   incomingSmsFinal=clone(frame);
   incomingSmsPendingContext=clone(context);
  }
+ if(frame.state?.step==='deviceRegistered')incomingSmsDevice=clone(frame);
 });
 assert.equal(incomingSms.requests.length,3);
 assert.equal(incomingSms.effects.length,1);
@@ -767,17 +809,53 @@ assert.equal(incomingSms.result.authenticated,true);
 assert.equal(incomingSms.storage.sessionType,'Mobile');
 assert(incomingSms.storage.cookie.includes('MUSIC_U=incoming-sms-session'));
 assert.equal(incomingSms.storage.ursLoginToken,undefined);
+assert.equal(incomingSmsFinal.state.ursLoginToken,undefined);
+assert.equal(incomingSmsFinal.request.headers.Cookie.match(/(?:^|; )EVNSM=([^;]+)/)?.[1],'1.0.0');
+const failedDeviceRegistration=clone(plugin.onResponse('feature.invoke',{
+ status:200,body:'{"code":200,"data":{}}',
+},incomingSmsDevice.state,incomingSmsPendingContext));
+assert.deepEqual(failedDeviceRegistration,{error:'INVALID_RESPONSE'});
+for(const effect of [{ok:false,code:'CANCELLED'},{ok:true,result:{}}]){
+ const cancelledOrMissingProof=clone(plugin['feature.invoke']({
+  feature:'login',action:'loginWithMobileSms',parameters:{...incomingSmsParameters,$continuation:{
+   state:incomingSmsSecurity.result.continuation,effect,token:'host-bound-token',
+  }},
+ },{...incomingSmsContext,storage:incomingSmsSecurity.storage}));
+ assert.equal(cancelledOrMissingProof.request,undefined);
+ if(effect.ok)assert.equal(cancelledOrMissingProof.error,'UNAVAILABLE');
+ else{
+  assert.deepEqual(cancelledOrMissingProof.result,{status:'cancelled',code:'CANCELLED'});
+  assert.equal(cancelledOrMissingProof.storage.cookie,'MUSIC_U=previous-session');
+  assert(!JSON.stringify(cancelledOrMissingProof.storage).includes('incoming-sms-proof'));
+ }
+}
 const deniedIncomingSms=clone(plugin.onResponse('feature.invoke',{
  status:200,body:'{"code":500}',setCookies:['MUSIC_U=denied-session; Path=/'],
 },incomingSmsFinal.state,incomingSmsPendingContext));
-assert.deepEqual(deniedIncomingSms.result,{status:'failed',code:'UNAVAILABLE'});
+assert.equal(deniedIncomingSms.error,'UNAVAILABLE');
 assert.deepEqual(deniedIncomingSms.diagnostic,{reason:'api-error',apiCode:500});
-const incomingSmsPlanKey=`pending:login:loginWithMobileSms:${incomingSmsFinal.state.nonce}`;
-assert(incomingSmsPendingContext.storage[incomingSmsPlanKey]);
-const expectedFailedSmsStorage={...incomingSmsPendingContext.storage};
-delete expectedFailedSmsStorage[incomingSmsPlanKey];
-assert.deepEqual(deniedIncomingSms.storage,expectedFailedSmsStorage);
-assert.equal(deniedIncomingSms.storage.cookie,'MUSIC_U=previous-session');
+assert.equal(deniedIncomingSms.storage,undefined);
+assert.equal(incomingSmsPendingContext.storage.cookie,'MUSIC_U=previous-session');
+const mobileVerificationMessage='网易云音乐要求安全验证，请先在网易云音乐客户端完成验证，再重新登录。';
+const verificationResponse={status:200,body:'{"code":8821}',setCookies:['MUSIC_U=unverified-session; Path=/']};
+const loginVerificationRequired=clone(plugin.onResponse('feature.invoke',verificationResponse,incomingSmsFinal.state,incomingSmsPendingContext));
+assert.deepEqual(loginVerificationRequired,{
+ result:{status:'rejected',message:mobileVerificationMessage},
+ diagnostic:{reason:'api-error',apiCode:8821},
+});
+assert.equal(outgoingSmsFinal.state.params.action,'requestMobileSmsCode');
+assert.deepEqual(clone(plugin.onResponse('feature.invoke',verificationResponse,outgoingSmsFinal.state,outgoingSmsContext)),loginVerificationRequired);
+const passwordVerification=flow('loginWithMobilePassword',{phone:'2025550100',countryCode:'1',password:'password'},request=>{
+ assert.equal(new URL(request.url).pathname,'/eapi/login/cellphone');
+ return verificationResponse;
+},effect=>{
+ assert.equal(effect.parameters.name,'netease.securityHeaders');
+ return security;
+},incomingSmsContext);
+assert.deepEqual(passwordVerification.result,loginVerificationRequired.result);
+assert.equal(passwordVerification.requests.length,1);
+assert.equal(passwordVerification.effects.length,1);
+assert.equal(passwordVerification.storage.cookie,'MUSIC_U=previous-session');
 
 const mobileHistoryContext={...clone(entropy),config:{...signed.config,deviceId:'snapshot-device',sDeviceId:'snapshot-safe-device',ursAppId:'history-app'},device:{osVersion:'17',model:'Fixture Model',brand:'Fixture',processName:'app.fixture',pid:123,buildId:'BUILD'}};
 const historyParameters={songId:'42',source:'list',sourceId:'10',startedAtMs:1700000000000,title:'Fixture song',artist:'Fixture artist',durationMs:180000};
@@ -1231,6 +1309,14 @@ for(const data of [null,{}, {blocks:[]}])assert.deepEqual(featureValue('songWiki
 const pcSearch=drive('feature.invoke',{feature:'podcasts',action:'search',parameters:{query:'  HOYO 原神  ',limit:12}},[{code:200,result:{djRadios:[{id:1,name:'Server radio'},{id:2,name:'HOYO collection'}]}}]);assert.equal(JSON.parse(pcSearch.requests[0].body).s,'  HOYO 原神  ');assert.equal(JSON.parse(pcSearch.requests[0].body).type,1009);assert(pcSearch.requests[0].headers.Cookie.includes('os=pc'));assert.deepEqual(pcSearch.result.result.podcasts.map(podcast=>podcast.id),['1','2']);
 for(const context of [webContext,mobileContext])for(const saved of [true,false]){const subscription=continuedCore('collection.save',{type:'playlist',id:'10',saved},request=>{const path=new URL(request.url).pathname;if(path.endsWith('/nuser/account/get'))return profile;if(path.endsWith('/playlist/detail'))return {code:200,playlist:playlist(10,8)};assert(path.endsWith(saved?'/playlist/subscribe':'/playlist/unsubscribe'));return {code:200};},context,effect=>{assert.equal(effect.type,'sdk.call');assert.equal(effect.parameters.name,'netease.securityHeaders');return security;});assert.equal(subscription.result,true);const wire=subscription.requests.at(-1),body=JSON.parse(wire.body);assert.equal(body.checkToken,'proof');assert.equal(wire.sdkConfig.mode,'eapi');if(context===webContext){assert.equal(body.header['X-antiCheatToken'],'header-proof');assert(wire.headers.Cookie.includes('X-antiCheatToken=header-proof'));assert.equal(wire.headers['X-antiCheatToken'],undefined);}else{assert.equal(body.header,'{}');assert.equal(wire.headers['X-antiCheatToken'],'header-proof');assert.equal(wire.headers['x-music-u'],'mobile-token');}}
 for(const action of ['markPcQrScanned','authorizePcQrLogin','cancelPcQrLogin']){const qr=flow(action,{key:'pc-key',clientTraceId:''},request=>new URL(request.url).pathname.endsWith('/nuser/account/get')?{status:200,body:JSON.stringify(profile)}:{status:200,body:'{"code":200,"platform":"desktop"}'},()=>security,entropy);const wire=qr.requests.at(-1),body=JSON.parse(wire.body);assert.equal(body.type,{markPcQrScanned:'1',authorizePcQrLogin:'2',cancelPcQrLogin:'3'}[action]);assert.equal(body.checkToken,'proof');assert.equal(wire.headers['X-antiCheatToken'],'header-proof');assert.equal(body.clientTraceId,undefined);}
+for(const action of ['markPcQrScanned','authorizePcQrLogin']){
+ const blockedQr=flow(action,{key:'pc-key'},request=>new URL(request.url).pathname.endsWith('/nuser/account/get')?{status:200,body:JSON.stringify(profile)}:verificationResponse,
+  effect=>{assert.equal(effect.parameters.name,'netease.securityHeaders');return security;},entropy);
+ assert.deepEqual(blockedQr.result,{status:'failed',code:'VERIFICATION_REQUIRED'});
+ assert.equal(blockedQr.requests.length,2);
+ assert.equal(blockedQr.effects.length,1);
+ assert(!JSON.stringify(blockedQr.storage).includes('unverified-session'));
+}
 for(const url of ['http://music.163.com/login/?codekey=key','https://music.163.com/st/platform/scanlogin?codekey=key','https://music.163.com:443/login?codekey=key','http://music.163.com:80/login?codekey=key'])assert.equal(featureValue('parsePcQr',{value:url},[],anonymous).key,'key');const qrDecoded=featureValue('parsePcQr',{value:' https://music.163.com/login?codekey=key%2Fpart+value&login_traceId=trace%2Fpart+value&chainId=analytics '},[],anonymous);assert.equal(qrDecoded.key,'key/part value');assert.equal(qrDecoded.clientTraceId,'trace/part value');assert.equal(featureValue('parsePcQr',{value:'https://music.163.com/login?codekey=key&chainId=analytics'},[],anonymous).clientTraceId,null);
 for(const url of ['https://music.163.com.evil.invalid/login?codekey=key','https://user@music.163.com/login?codekey=key','https://music.163.com:8080/login?codekey=key','https://music.163.com/song?codekey=key','https://music.163.com/login?key=missing','https://music.163.com/login?codekey=%XX','https://music.163.com/login?codekey=key&broken=%XX','not a URL'])assert.equal(featureValue('parsePcQr',{value:url},[],anonymous),null);
 const challenge={appId:'bound-app',installationId:'bound-installation',username:'13800000000',destination:'10690000',content:'private-upMsg',expiresAt:Date.now()+300000};const challengeContext={...clone(anonymous),storage:{ursAppId:'bound-app',ursInstallationId:'changed-installation',ursUpSmsChallenge:JSON.stringify(challenge)}};assert.equal(drive('feature.invoke',{feature:'login',action:'loginWithUpSms',parameters:{phone:'13800000000'}},[],challengeContext).result.error,'UNAVAILABLE');
@@ -1377,9 +1463,7 @@ for(const specialType of [0,5])assert.equal(drive('collection.save',{type:'playl
  },incomingSmsFinal.state,incomingSmsPendingContext));
  assert.deepEqual(reuseRejected.result,{status:'rejected',message:'请确认是否本人账号'});
  assert.deepEqual(reuseRejected.diagnostic,{reason:'api-error',apiCode:8860});
- assert.equal(reuseRejected.storage.cookie,'MUSIC_U=previous-session');
- assert.equal(reuseRejected.storage.ursLoginToken,undefined);
- assert.equal(reuseRejected.storage[incomingSmsPlanKey],undefined);
+ assert.equal(reuseRejected.storage,undefined);
  // 8860 with MUSIC_TU triggers secondary phone reuse confirmation and commits only after explicit confirm.
  const reuseInfoReq=clone(plugin.onResponse('feature.invoke',{
   status:200,body:'{"code":8860,"message":"请确认是否本人账号"}',

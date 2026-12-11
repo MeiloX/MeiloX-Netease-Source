@@ -68,6 +68,13 @@ function clearAccountFields(store){
 }
 function newStore(context){
  const store={...object(context.storage)},header=cookie(context,store),owner=token(header,'MUSIC_U');
+ if(context.readOnlyStorage!==true){
+  // Earlier versions kept these continuations, including SMS codes, in storage.
+  for(const key of Object.keys(store)){
+   if(!key.startsWith('pending:login:'))continue;
+   for(const action of MOBILE_LOGIN_ACTIONS)if(key.startsWith(planKey('login',action)))delete store[key];
+  }
+ }
  if(store.credentialOwner===owner){
   if(!owner&&has(store,'cookie'))store.cookie=header;
   return store;
@@ -213,9 +220,9 @@ function done(result,state,context){
 }
 const MOBILE_PROFILE={
  os:'android',
- appver:'9.6.36',
- versioncode:'9006036',
- buildver:'261125145047',
+ appver:'9.6.43',
+ versioncode:'9006043',
+ buildver:'261210174633',
  channel:'netease',
  packageType:'release'
 };
