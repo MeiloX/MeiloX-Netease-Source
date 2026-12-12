@@ -31,9 +31,11 @@ npm run package
 
 `npm run package` runs the offline tests and writes `bundled/<version>/netease.meisource` using the generated manifest version. The package contains `manifest.json`, `index.js`, `LICENSE`, and `NOTICE`. Edit the implementation in `src/`. `build.mjs` generates `index.js` and the manifest.
 
-The market serves the root `netease.meisource` at version 0.1.23, which matches the latest signed stable MeiloX APK. The previous market archive, version 0.1.24, remains available at its [source commit](https://github.com/MeiloX/MeiloX-Netease-Source/blob/be04f7d2e87afe75b7ac060414c99dc5960c5110/netease.meisource). The prerelease host with the NetEase Android 9.6.43 environment uses `bundled/0.1.25/netease.meisource`. Both the stable and prerelease archives use source API 2, ID `org.meilox.source.netease`, and provider `netease`.
+The root `netease.meisource` serves version 0.1.23 for the signed stable MeiloX 2.0.0 APK. The previous market archive, version 0.1.24, remains available at its [source commit](https://github.com/MeiloX/MeiloX-Netease-Source/blob/be04f7d2e87afe75b7ac060414c99dc5960c5110/netease.meisource). All archives use source API 2, ID `org.meilox.source.netease`, and provider `netease`.
 
-When updating the host, copy the versioned archive into its assets and update the pinned SHA-256 together. Promote that archive to the market root only after the signed stable APK's bundled archive and pinned SHA-256 both match it.
+The first host with the NetEase Android 9.6.43 environment uses `bundled/0.1.25/netease.meisource`. Hosts supporting `y.music.163.com` mobile share links for songs, playlists, albums and artists use `bundled/0.1.26/netease.meisource`. Keep each published archive unchanged and bump the version before changing its contents.
+
+When updating the host, copy the versioned archive into its assets and update the market path and pinned SHA-256 together. Promote that archive to the market root only after the signed stable APK's bundled archive and pinned SHA-256 both match it.
 
 ## Shuffle behavior
 
