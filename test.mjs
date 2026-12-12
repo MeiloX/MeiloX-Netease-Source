@@ -928,6 +928,15 @@ const connections=flow('accountConnections',{userId:'9',type:'Followers',pageSiz
 assert.equal(value('feature.invoke',{feature:'social',action:'shareLink',parameters:{resource:{kind:'Song',id:'42'}}},[],anonymous),'https://music.163.com/song?id=42');
 // Link recipes are source-owned, lossless, and cannot navigate another provider's host.
 assert.deepEqual(value('links.resolve',{text:'Share https://music.163.com/#/song?id=9223372036854775806'},[],anonymous),{contentRef:{providerId:'netease',type:'track',contentId:'9223372036854775806'}});
+for(const host of ['music.163.com','y.music.163.com','st.music.163.com']){
+ assert(manifest.linkHosts.includes(host));
+ assert(hasNetworkGrant(host));
+}
+for(const [kind,type] of Object.entries({song:'track',playlist:'playlist',album:'album',artist:'artist'})){
+ const url=`https://y.music.163.com/m/${kind}?id=3334010915&uct2=abc%2F%3D%3D&fx-wechatnew=t1`;
+ assert.deepEqual(value('links.resolve',{url},[],anonymous),{contentRef:{providerId:'netease',type,contentId:'3334010915'}});
+}
+assert.equal(value('links.resolve',{url:'https://y.music.163.com.example.org/m/song?id=42'},[],anonymous),null);
 assert.equal(value('links.resolve',{url:'https://music.163.com.evil.invalid/song?id=42'},[],anonymous),null);
 assert.equal(value('links.resolve',{url:'https://music.163.com/song?id=42%2F..'},[],anonymous),null);
 const invitation=value('links.resolve',{text:'Join https://st.music.163.com/listen-together/a?roomId=r1&amp;inviterUid=9&songId=42'},[],anonymous);assert.equal(invitation.featureRoute,'listen_together');assert.deepEqual(invitation.parameters.invitation,{roomId:'r1',inviterId:'9',songId:'42'});
