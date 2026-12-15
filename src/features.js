@@ -376,7 +376,7 @@ function respondFeature(response,state,context){
   if(body.more===true&&rows.length)return cloudShuffleLikedPlaylists(context,state,state.shuffleUid,state.shuffleOffset+rows.length);
   problem('NOT_FOUND');
  }
- if(state.step==='historyNcbl'||state.step==='historyWeblog')return respondHistory(response,state,context);
+ if(state.step==='historyNcbl'||state.step==='historyPcNcbl'||state.step==='historyWeblog')return respondHistory(response,state,context);
  if(state.step==='connectionArtist'){let detail;try{detail=parseResponse(response,state,context);}catch(_){detail=null;}const target=state.connectionPage.users[state.connectionArtistIndex],profile=detail?.profile;if(profile&&String(profile.userId||profile.id)===target.id&&identifier(profile.artistId))target.artistId=String(profile.artistId);state.connectionArtistIndex++;return resolveConnectionArtist(context,state);}
  if(state.step.startsWith('securitySummary'))return respondSecuritySummary(response,state,context);
  if(state.step==='musicianAuthentication'){const body=parseResponse(response,state,context);state.musicianAuth=object(body.data);return request('/api/nmusician/entrance/user/musician/info/get',{checkToken:state.security.checkToken},context,{...state,step:'musicianInfo'},'eapi',{headers:{'X-Netease-Anti-Cheat-Token':String(state.security.headerAntiCheatToken)}});}

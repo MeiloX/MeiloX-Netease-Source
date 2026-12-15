@@ -3,7 +3,7 @@
   "providerId": "netease",
   "name": "网易云音乐",
   "author": "MeiloX contributors",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "apiVersion": 2,
   "entry": "index.js",
   "concurrentReadOperations": [
@@ -172,7 +172,8 @@
       "sdk2.reg.163.com",
       "wanproxy.127.net",
       "nosup-jd1.127.net",
-      "clientlogsf.music.163.com"
+      "clientlogsf.music.163.com",
+      "clientlog3.music.163.com"
     ],
     "storage": true,
     "nativeSdks": [
