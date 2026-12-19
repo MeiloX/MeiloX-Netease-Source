@@ -29,6 +29,7 @@ function resumeEffect(params,context){
   return historyWeblog(context,state);
  }
  if(effect.ok!==true){
+  if(state.phase==='historyEncoded')delete state.store.ncblEnding;
   const result={status:effect.code==='CANCELLED'?'cancelled':'failed',code:text(effect.code||'UNAVAILABLE',100)};
   return phoneBinding?{result}:done(result,state,context);
  }

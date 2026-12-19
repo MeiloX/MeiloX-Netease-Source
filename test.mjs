@@ -1241,7 +1241,98 @@ const pageLogin=flow('openPage',{page:'SecurityCenter'},()=>assert.fail('Web eff
 const committedCookies=pure('(()=>{const state={store:{cookie:"MUSIC_U=old-account; MUSIC_A=old-a"},loginCsrf:"request-csrf"};commitMobileCookies({setCookies:["MUSIC_U=new-account; Path=/","MUSIC_A=fresh-a; Path=/"],headers:{"X-Refresh-Token":"refresh-session"}},state,{config:{},storage:{}});return state.store;})()');assert.equal(committedCookies.cookie,'MUSIC_U=new-account; MUSIC_A=fresh-a; __csrf=request-csrf');assert.equal(committedCookies.refreshToken,'refresh-session');
 const optionalCookies=pure('(()=>{const state={store:{cookie:"MUSIC_U=old-account; MUSIC_A=old-a",refreshToken:"old-refresh"},loginCsrf:"request-csrf"};commitMobileCookies({setCookies:["MUSIC_U=new-account; Path=/","__csrf=response-csrf; Path=/"]},state,{config:{},storage:{}});return state.store;})()');assert.equal(optionalCookies.cookie,'MUSIC_U=new-account; __csrf=response-csrf');assert.equal(optionalCookies.refreshToken,'');assert.equal(optionalCookies.musicA,'');
 for(const cookies of [[],['MUSIC_U=; Path=/'],['MUSIC_U=new-account; Path=/','MUSIC_U=; Path=/'],['MUSIC_U=new-account; Max-Age=0']])assert.throws(()=>pure('commitMobileCookies('+JSON.stringify({setCookies:cookies})+',{store:{cookie:"MUSIC_U=old-account"},loginCsrf:"request-csrf"},{config:{},storage:{}})'),error=>error.sourceCode==='AUTH_REQUIRED');
-for(const config of [{...mobileHistoryContext.config,sessionType:'web'},{...mobileHistoryContext.config,ursAppId:''},{...mobileHistoryContext.config,deviceId:''}]){const skipped=flow('recordPlaybackStart',historyParameters,request=>{assert.equal(new URL(request.url).hostname,'interface.music.163.com');return {status:200,body:'{"code":200}'};},()=>assert.fail('Unavailable mobile identity must skip NCBL'),{...clone(mobileHistoryContext),config});assert.equal(skipped.result.ncbl.skipped,true);assert.equal(skipped.result.httpAccepted,true);}
+for(const config of [{...mobileHistoryContext.config,ursAppId:''},{...mobileHistoryContext.config,deviceId:''}]){const skipped=flow('recordPlaybackStart',historyParameters,request=>{assert.equal(new URL(request.url).hostname,'interface.music.163.com');return {status:200,body:'{"code":200}'};},()=>assert.fail('Unavailable mobile identity must skip NCBL'),{...clone(mobileHistoryContext),config});assert.equal(skipped.result.ncbl.skipped,true);assert.equal(skipped.result.httpAccepted,true);}
+// Web sessions report desktop NCBL (_plv/_pld); the old Web weblog did not count listening time or rank.
+const pcHistoryContext={...clone(entropy),config:{cookie:'MUSIC_U=web-fixture; __csrf=web-csrf; os=pc',sessionType:'web'},device:{osVersion:'16',model:'Fixture Device',brand:'Fixture',buildId:'TEST',resolution:'1080x2400'}};
+let pcStartMeta=null;
+const pcHistoryStart=flow('recordPlaybackStart',historyParameters,request=>{
+ assert.equal(request.url,'https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true');assert.equal(request.method,'POST');assert.equal(request.bodyEncoding,'base64');assert.equal(request.errorResponse,true);
+ assert.match(request.headers['Content-Type'],/^multipart\/form-data; boundary=[0-9a-f]{32}$/);assert.equal(request.headers.Referer,'https://music.163.com/di');assert.match(request.headers['User-Agent'],/NeteaseMusicDesktop\/3\.1\.35$/);assert.equal(request.headers['Accept-Encoding'],undefined);
+ const cookie=request.headers.Cookie;assert.match(cookie,/(?:^|; )MUSIC_U=web-fixture(?:;|$)/);assert.match(cookie,/(?:^|; )__csrf=web-csrf(?:;|$)/);assert.match(cookie,/(?:^|; )os=pc(?:;|$)/);assert.match(cookie,/(?:^|; )appver=3\.1\.35\.205293(?:;|$)/);assert.match(cookie,/(?:^|; )WNMCID=[a-z]{6}\.[0-9]+\.01\.0(?:;|$)/);
+ const serialized=Buffer.from(request.body,'base64').toString('latin1'),fileName=serialized.match(/filename="([^"]+)"/)[1];assert.match(fileName,/^op_\d+_0_\d+$/);assert(serialized.includes('PC-NCBL-FIXTURE'));
+ return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+},effect=>{
+ assert.equal(effect.type,'sdk.call');assert.equal(effect.parameters.name,'netease.history');
+ const args=effect.parameters.arguments;pcStartMeta=args.meta;assert.equal(args.meta.MUSIC_U,'web-fixture');assert.equal(args.meta.os,'pc');assert.equal(args.meta.appver,'3.1.35.205293');assert.equal(args.meta.deviceId,'');assert.equal(args.meta.URS_APPID,undefined);
+ assert.match(args.meta.WNMCID,/^[a-z]{6}\.[0-9]+\.01\.0$/);assert.match(args.meta._ntes_nuid,/^[0-9a-f]{32}$/);assert.match(args.meta._ntes_nnid,/^[0-9a-f]{32},[0-9]{13}$/);
+ const [ts,event,json]=Buffer.from(args.recordBase64,'base64').toString('utf8').split('\u0001');assert.equal(ts,'1700000000');assert.equal(event,'_plv');
+ const data=JSON.parse(json);assert.equal(data.id,'42');assert.equal(data.sourceId,'10');assert.equal(data.source,'list');assert.equal(data.type,'song');assert.equal(data.sourcetype,'track');assert.equal(data.resource_time,180);assert.equal(data.bitrate,320);assert.equal(data.bitrate_level,'exhigh');assert.equal(data.channel,'netease');assert.equal(data.app_mode,2);assert.equal(data.fee,1);assert.equal(data.file,4);
+ assert(data._addrefer.includes('[1700000000000#933#3.1.35#205293#c9156c3]')&&data._addrefer.includes('cell_pc_songlist_song'));assert.equal(data._multirefers.length,5);assert(data._multirefers[2].includes('我喜欢的音乐'));
+ return {bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')};
+},pcHistoryContext);
+assert.equal(pcHistoryStart.result.httpAccepted,true);assert.equal(pcHistoryStart.result.ncbl.fileAccepted,true);assert.equal(pcHistoryStart.requests.length,1);assert.equal(pcHistoryStart.effects.length,1);assert.equal(pcHistoryStart.storage.pcHistorySequence,undefined);
+const pcHistoryEnd=flow('recordPlaybackDuration',{...historyParameters,endedAtMs:1700000060500,playedDurationMs:60500,timeSeconds:60,endReason:'playend'},request=>{
+ assert.equal(request.url,'https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true');assert.equal(request.headers.Referer,'https://music.163.com/di');
+ const serialized=Buffer.from(request.body,'base64').toString('latin1'),fileName=serialized.match(/filename="([^"]+)"/)[1];assert.match(fileName,/^op_\d+_0_\d+$/);assert(serialized.includes('PC-NCBL-FIXTURE'));
+ return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+},effect=>{
+ const args=effect.parameters.arguments;assert.equal(effect.parameters.name,'netease.history');assert.equal(args.meta.MUSIC_U,'web-fixture');assert.equal(args.meta.WNMCID,pcStartMeta.WNMCID);assert.equal(args.meta._ntes_nuid,pcStartMeta._ntes_nuid);
+ const [ts,event,json]=Buffer.from(args.recordBase64,'base64').toString('utf8').split('\u0001');assert.equal(ts,'1700000060');assert.equal(event,'_pld');
+ const data=JSON.parse(json);assert.equal(data.id,'42');assert.equal(data.sourceId,'10');assert.equal(data.source,'list');assert.equal(data.time,60);assert.equal(data.realtime,60);assert.equal(data.resource_time,180);assert.equal(data.end,'playend');assert.equal(data.app_mode,1);assert.equal(data.sourcetype,'track');assert(data._addrefer.includes('[1700000060500#616#3.1.35#205293#c9156c3]')&&data._addrefer.includes('btn_pc_cover_play'));
+ return {bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')};
+},{...clone(pcHistoryContext),storage:pcHistoryStart.storage});
+assert.equal(pcHistoryEnd.result.ncbl.fileAccepted,true);assert.equal(pcHistoryEnd.result.httpAccepted,true);assert.equal(JSON.parse(pcHistoryEnd.storage.ncblSessions).length,0);assert.equal(pcHistoryEnd.storage.ncblEnding,undefined);assert.equal(pcHistoryEnd.storage.pcHistorySequence,undefined);
+// Manual Web sessions without explicit sessionType (full cookie or bare MUSIC_U) also report via PC NCBL.
+for(const manualCookie of ['MUSIC_U=manual-web-token','bare-web-token']){
+ const manualStart=flow('recordPlaybackStart',historyParameters,request=>{
+  assert.equal(new URL(request.url).host,'clientlog3.music.163.com');
+  const fileName=Buffer.from(request.body,'base64').toString('latin1').match(/filename="([^"]+)"/)[1];
+  return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+ },()=>({bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')}),{...clone(entropy),config:{cookie:manualCookie}});
+ assert.equal(manualStart.result.ncbl.fileAccepted,true);assert.equal(manualStart.requests.length,1);
+}
+// Missing durationMs must not clamp played duration to 1s; over-length plays clamp to song duration; sub-second skips report 0s.
+const unknownDurationParams={songId:'42',source:'track',sourceId:'42',startedAtMs:1700000000000,title:'Fixture song',artist:'Fixture artist'};
+const pcUnknownStart=flow('recordPlaybackStart',unknownDurationParams,request=>{
+ const fileName=Buffer.from(request.body,'base64').toString('latin1').match(/filename="([^"]+)"/)[1];
+ return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+},effect=>{
+ const data=JSON.parse(Buffer.from(effect.parameters.arguments.recordBase64,'base64').toString('utf8').split('\u0001')[2]);
+ assert.equal(data.resource_time,0);return {bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')};
+},pcHistoryContext);
+flow('recordPlaybackDuration',{...unknownDurationParams,endedAtMs:1700000200000,playedDurationMs:200000,timeSeconds:200,endReason:'playend'},request=>{
+ const fileName=Buffer.from(request.body,'base64').toString('latin1').match(/filename="([^"]+)"/)[1];
+ return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+},effect=>{
+ const data=JSON.parse(Buffer.from(effect.parameters.arguments.recordBase64,'base64').toString('utf8').split('\u0001')[2]);
+ assert.equal(data.time,200);assert.equal(data.realtime,200);assert.equal(data.resource_time,200);
+ return {bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')};
+},{...clone(pcHistoryContext),storage:pcUnknownStart.storage});
+for(const [playedDurationMs,timeSeconds,expected] of [[240000,240,180],[200,0,0]]){
+ flow('recordPlaybackDuration',{...historyParameters,endedAtMs:1700000060500,playedDurationMs,timeSeconds,endReason:'ui'},request=>{
+  const fileName=Buffer.from(request.body,'base64').toString('latin1').match(/filename="([^"]+)"/)[1];
+  return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+ },effect=>{
+  const data=JSON.parse(Buffer.from(effect.parameters.arguments.recordBase64,'base64').toString('utf8').split('\u0001')[2]);
+  assert.equal(data.time,expected);assert.equal(data.realtime,expected);assert.equal(data.resource_time,180);
+  return {bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')};
+ },{...clone(pcHistoryContext),storage:pcHistoryStart.storage});
+}
+// Cookie normalization avoids duplicate appver suffixes, rejects non-ASCII header values, and isolates Android cookie fields from PC headers.
+for(const [cookieValue,expectedAppver,expectedUaVersion] of [
+ ['MUSIC_U=web-fixture; os=pc; appver=3.1.35.205293; mobilename=小米15; osver=Win中文','3.1.35.205293','3.1.35'],
+ ['MUSIC_U=web-fixture; os=pc; appver=3.2.1; versioncode=206000','3.2.1.206000','3.2.1'],
+ ['MUSIC_U=web-fixture; os=android; appver=9.6.43; versioncode=9006043; osver=14; mobilename=Pixel 9','3.1.35.205293','3.1.35'],
+]){
+ flow('recordPlaybackStart',historyParameters,request=>{
+  for(const [name,value] of Object.entries(request.headers))assert(!/[^\x20-\x7e]/.test(value),`Header ${name} must remain printable ASCII`);
+  assert.match(request.headers.Cookie,new RegExp(`(?:^|; )appver=${expectedAppver.replace(/\./g,'\\.')}(?:;|$)`));
+  assert(request.headers['User-Agent'].endsWith(`NeteaseMusicDesktop/${expectedUaVersion}`));
+  const fileName=Buffer.from(request.body,'base64').toString('latin1').match(/filename="([^"]+)"/)[1];
+  return {status:200,body:JSON.stringify({code:200,data:{successfiles:[fileName]}})};
+ },effect=>{
+  const meta=effect.parameters.arguments.meta;assert.equal(meta.appver,expectedAppver);assert.equal(meta.os,'pc');assert.equal(meta.mode,'');
+  return {bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')};
+ },{...clone(pcHistoryContext),config:{cookie:cookieValue,sessionType:'web'}});
+}
+const pcChangedAccount=clone(plugin['feature.invoke']({feature:'history',action:'recordPlaybackDuration',parameters:{...historyParameters,timeSeconds:1}},{...clone(pcHistoryContext),config:{...pcHistoryContext.config,cookie:'MUSIC_U=replacement-web'},storage:{...pcHistoryStart.storage,cookie:'MUSIC_U=replacement-web'}}));assert.equal(pcChangedAccount.error,'CANCELLED');assert.equal(pcChangedAccount.request,undefined);
+const pcCancelledEnd=flow('recordPlaybackDuration',{...historyParameters,endedAtMs:1700000060500,playedDurationMs:60500,timeSeconds:60,endReason:'playend'},()=>assert.fail('Cancelled encode must not upload'),()=>({ok:false,code:'CANCELLED'}),{...clone(pcHistoryContext),storage:pcHistoryStart.storage});assert.equal(pcCancelledEnd.result.status,'cancelled');assert.equal(pcCancelledEnd.storage.ncblEnding,undefined);
+const pcFailedCodec=flow('recordPlaybackDuration',{...historyParameters,endedAtMs:1700000060500,playedDurationMs:60500,timeSeconds:60,endReason:'playend'},request=>{assert(new URL(request.url).pathname.endsWith('/feedback/weblog'));return {status:200,body:'{"code":200}'};},()=>({ok:false,code:'UNAVAILABLE'}),{...clone(pcHistoryContext),storage:pcHistoryStart.storage});assert.equal(pcFailedCodec.result.httpAccepted,true);assert.equal(pcFailedCodec.result.ncbl.fileAccepted,false);assert.equal(pcFailedCodec.storage.ncblEnding,undefined);
+const pcNetworkError=flow('recordPlaybackDuration',{...historyParameters,endedAtMs:1700000060500,playedDurationMs:60500,timeSeconds:60,endReason:'playend'},()=>({status:0,body:'',error:'NETWORK'}),()=>({bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')}),{...clone(pcHistoryContext),storage:pcHistoryStart.storage});assert.equal(pcNetworkError.result.httpAccepted,false);assert.equal(pcNetworkError.result.ncbl.fileAccepted,false);assert.equal(pcNetworkError.result.failureReason,'NETWORK');assert.equal(pcNetworkError.storage.ncblEnding,undefined);
+const pcReceiptMissing=flow('recordPlaybackStart',historyParameters,()=>({status:200,body:'{"code":200,"data":{"successfiles":["other"]}}'}),()=>({bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')}),pcHistoryContext);
+assert.equal(pcReceiptMissing.result.ncbl.fileAccepted,false);assert.equal(pcReceiptMissing.result.failureReason,'UNAVAILABLE');
+const pcReceiptUnparseable=flow('recordPlaybackStart',historyParameters,()=>({status:200,body:'not-json'}),()=>({bodyBase64:Buffer.from('PC-NCBL-FIXTURE').toString('base64')}),pcHistoryContext);
+assert.equal(pcReceiptUnparseable.result.ncbl.fileAccepted,false);
 const changedAccount=clone(plugin['feature.invoke']({feature:'history',action:'recordPlaybackDuration',parameters:{...historyParameters,timeSeconds:1}},{...clone(mobileHistoryContext),config:{...mobileHistoryContext.config,cookie:'MUSIC_U=replacement-account'},storage:{...historyStart.storage,cookie:'MUSIC_U=replacement-account'}}));assert.equal(changedAccount.error,'CANCELLED');assert.equal(changedAccount.request,undefined);
 const historyReceiptMissing=flow('recordPlaybackStart',historyParameters,()=>({status:200,body:'{"code":200,"data":{"successfiles":["different-file"]}}'}),()=>({bodyBase64:'AAEC'}),mobileHistoryContext);assert.equal(historyReceiptMissing.result.ncbl.fileAccepted,false);
 // Native protocol fixtures move with the source business rather than remaining in host repositories.

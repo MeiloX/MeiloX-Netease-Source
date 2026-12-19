@@ -33,7 +33,7 @@ npm run package
 
 The root `netease.meisource` serves version 0.1.23 for the signed stable MeiloX 2.0.0 APK. The previous market archive, version 0.1.24, remains available at its [source commit](https://github.com/MeiloX/MeiloX-Netease-Source/blob/be04f7d2e87afe75b7ac060414c99dc5960c5110/netease.meisource). All archives use source API 2, ID `org.meilox.source.netease`, and provider `netease`.
 
-The first host with the NetEase Android 9.6.43 environment uses `bundled/0.1.25/netease.meisource`. Hosts supporting `y.music.163.com` mobile share links for songs, playlists, albums and artists use `bundled/0.1.26/netease.meisource`. Keep each published archive unchanged and bump the version before changing its contents.
+The first host with the NetEase Android 9.6.43 environment uses `bundled/0.1.25/netease.meisource`. Hosts supporting `y.music.163.com` mobile share links for songs, playlists, albums and artists use `bundled/0.1.26/netease.meisource`. Hosts supporting Web session desktop NCBL playback reporting to `clientlog3.music.163.com` use `bundled/0.1.27/netease.meisource`. Keep each published archive unchanged and bump the version before changing its contents.
 
 When updating the host, copy the versioned archive into its assets and update the market path and pinned SHA-256 together. Promote that archive to the market root only after the signed stable APK's bundled archive and pinned SHA-256 both match it.
 
@@ -94,7 +94,7 @@ Most advanced results preserve the former shared UI DTO fields. Account playlist
 
 NetEase track data includes `hasAlternateVersion: true` when the catalog advertises another version. `playback/alternateVersion` accepts `{trackId}` and returns the recommended track from NetEase's copyright recommendation service or `null`. The recommended track has its own ID and follows the regular playback resolution contract.
 
-The history SDK is a pure NCBL byte encoder: `{meta, recordBase64}` becomes `{bodyBase64}`. This source owns immutable playback-session snapshots, event fields, multipart framing, clientlog upload URL, and request headers. Mobile NCBL and weblog are attempted independently; cancellation still stops both. The host supplies bounded binary request decoding and explicit network-error responses for this optional telemetry chain. No SDK performs a hidden catalog, account, or telemetry HTTP request.
+The history SDK is a pure NCBL byte encoder: `{meta, recordBase64}` becomes `{bodyBase64}`. This source owns immutable playback-session snapshots, event fields, multipart framing, clientlog upload URL, and request headers. Mobile sessions attempt mobile NCBL and weblog independently; Web sessions upload desktop NCBL records to `clientlog3.music.163.com` and fall back to weblog when NCBL encoding or session snapshots are unavailable. Cancellation still stops reporting. The host supplies bounded binary request decoding and explicit network-error responses for this optional telemetry chain. No SDK performs a hidden catalog, account, or telemetry HTTP request.
 
 ## Offline checks
 
