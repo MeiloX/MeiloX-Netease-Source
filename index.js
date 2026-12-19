@@ -758,8 +758,13 @@ function historySessions(state){return parseJson(state.store.ncblSessions,[]).fi
 function historySessionKey(p){return id(p.songId)+':'+integer(p.startedAtMs,0,1,Number.MAX_SAFE_INTEGER);}
 function mobileSnapshotHistory(context,state){const p=state.params.parameters,identity=historySource(p),device=object(context.device),fields={...object(context.config),...state.store},musicU=token(cookie(context,state.store),'MUSIC_U');if(String(fields.sessionType).toLowerCase()!=='mobile'||!fields.deviceId||!fields.ursAppId||!musicU)return null;const random=secureHex(context,4),sessionId=random.slice(0,8)+'-'+random.slice(8,12)+'-4'+random.slice(13,16)+'-'+((parseInt(random[16],16)&3)|8).toString(16)+random.slice(17,20)+'-'+random.slice(20);return {...identity,key:historySessionKey(p),musicU,ursAppId:text(fields.ursAppId,1000),musicA:token(cookie(context,state.store),'MUSIC_A'),csrf:token(cookie(context,state.store),'__csrf'),device:{deviceId:text(fields.deviceId,8192),sDeviceId:text(fields.sDeviceId,8192),osVersion:text(device.osVersion,1000),model:text(device.model,1000),brand:text(device.brand,1000),processName:text(device.processName,1000),pid:integer(device.pid),buildId:text(device.buildId,1000)},name:text(p.title,1000),artist:text(p.artist,1000),durationMs:integer(p.durationMs,0,0,Number.MAX_SAFE_INTEGER),startedAtMs:integer(p.startedAtMs,0,1,Number.MAX_SAFE_INTEGER),sessionId};}
 function mobileNcblRecord(snapshot,state){const p=state.params.parameters,start=state.params.action==='recordPlaybackStart',action=start?'_plv':'_pld',time=start?0:Math.floor(integer(p.playedDurationMs,p.timeSeconds?integer(p.timeSeconds)*1000:0,0,Number.MAX_SAFE_INTEGER)/1000),at=integer(start?p.startedAtMs:p.endedAtMs,Date.now(),0,Number.MAX_SAFE_INTEGER),fields={id:snapshot.songId,type:'song',source:snapshot.source,sourceId:snapshot.sourceId,startlogtime:Math.floor(snapshot.startedAtMs/1000),logtime:at,time,realtime:time,_sessid:snapshot.sessionId,_eventcode:action,_log_thoroughfare:'ua',abtest:'',buildType:MOBILE_PROFILE.packageType,currentProcessName:snapshot.device.processName,lca:1,pid:snapshot.device.pid};if(snapshot.name)fields.songName=snapshot.name;if(snapshot.artist)fields.artistName=snapshot.artist;if(snapshot.durationMs>0)fields.resource_time=Math.floor(snapshot.durationMs/1000);if(!start)fields.end=text(p.endReason||'playend',100);const serialized=JSON.stringify(fields).replace('"id":'+JSON.stringify(snapshot.songId),'"id":'+snapshot.songId);return Math.floor(at/1000)+'\u0001'+action+'\u0001'+serialized;}
+function isMobileHistorySession(context,state){const fields={...object(context.config),...state.store};return String(fields.sessionType).toLowerCase()==='mobile';}
+function snapshotHistory(context,state){return isMobileHistorySession(context,state)?mobileSnapshotHistory(context,state):pcSnapshotHistory(context,state);}
+function historyMeta(snapshot){if(snapshot.platform==='pc')return pcNcblMeta(snapshot.pcCtx);return {MUSIC_U:snapshot.musicU,URS_APPID:snapshot.ursAppId,appver:MOBILE_PROFILE.appver,buildver:MOBILE_PROFILE.buildver};}
+function ncblRecord(snapshot,state){return snapshot.platform==='pc'?pcNcblRecord(snapshot,state):mobileNcblRecord(snapshot,state);}
 function beginHistory(context,state){const p=state.params.parameters,key=historySessionKey(p),sessions=historySessions(state),start=state.params.action==='recordPlaybackStart';let snapshot=start?snapshotHistory(context,state):sessions.find(value=>value.key===key);if(snapshot&&snapshot.musicU!==token(cookie(context,state.store),'MUSIC_U'))problem('CANCELLED');state.store.ncblSessions=JSON.stringify((start&&snapshot?sessions.filter(value=>value.key!==key).concat(snapshot):sessions.filter(value=>value.key!==key)).slice(-2));state.historyKey=key;state.historyNcbl={fileAccepted:false,skipped:!snapshot};if(!snapshot)return historyWeblog(context,state);state.historySnapshotKey=key;if(!start)state.store.ncblEnding=JSON.stringify(snapshot);const meta=historyMeta(snapshot);return hostEffect(context,state,'sdk.call',{name:'netease.history',arguments:{meta,recordBase64:base64Bytes(utf8Bytes(ncblRecord(snapshot,state)))}},'historyEncoded');}
 function historySnapshot(state){const snapshots=historySessions(state),ending=parseJson(state.store.ncblEnding,null);return snapshots.find(value=>value.key===state.historySnapshotKey)||(ending?.key===state.historySnapshotKey?ending:null);}
+function historyEncoded(context,state,result){const snapshot=historySnapshot(state);if(snapshot?.platform==='pc'&&snapshot.pcCtx)return historyPcEncoded(context,state,snapshot,result);return mobileHistoryEncoded(context,state,result);}
 function mobileHistoryEncoded(context,state,result){
  const snapshot=historySnapshot(state);
  if(!snapshot||typeof result?.bodyBase64!=='string'){state.historyNcbl={fileAccepted:false};return historyWeblog(context,state);}
@@ -794,6 +799,7 @@ function mobileHistoryEncoded(context,state,result){
  return {request:{url:NCBL_ENDPOINT,method:'POST',headers,body:base64Bytes(head.concat(encoded,tail)),bodyEncoding:'base64',responseEncoding:'utf8',errorResponse:true},state:{...state,step:'historyNcbl',historyFileName:fileName}};
 }
 function historyWeblog(context,state){const p=state.params.parameters,{songId,source,sourceId}=historySource(p),start=state.params.action==='recordPlaybackStart',body={id:songId,type:'song',sourceId,source,sourcetype:source,content:'id='+sourceId,startlogtime:Math.floor(integer(p.startedAtMs,0,0,Number.MAX_SAFE_INTEGER)/1000),logtime:integer(p.endedAtMs||p.startedAtMs,0,0,Number.MAX_SAFE_INTEGER)};if(String(state.store.sessionType||context.config?.sessionType).toLowerCase()!=='mobile'){body.mainsite='1';body.mainsiteWeb='1';}if(!start)Object.assign(body,{download:0,end:text(p.endReason||'playend'),time:integer(p.timeSeconds),wifi:0});const out=request('/api/feedback/weblog',{logs:JSON.stringify([{action:start?'startplay':'play',json:body}])},context,{...state,step:'historyWeblog'},'eapi',{host:API,headers:{'X-Netease-Eapi-Profile':'playback-history'}});if(out.request)out.request.errorResponse=true;return out;}
+function respondHistory(response,state,context){return state.step==='historyPcNcbl'?respondPcNcblHistory(response,state,context):mobileRespondHistory(response,state,context);}
 function mobileRespondHistory(response,state,context){if(state.step==='historyNcbl'){let body;try{if(typeof response.body==='string'&&response.body.length<=16384)body=parseJSON(response.body);}catch(_){}state.historyNcbl={fileAccepted:response.status>=200&&response.status<300&&Number(body?.code)===200&&array(body?.data?.successfiles).includes(state.historyFileName),httpStatus:integer(response.status),businessCode:body?.code==null?null:Number(body.code)};return historyWeblog(context,state);}let body;try{body=parseJSON(response.body);}catch(_){}const accepted=response.status>=200&&response.status<300,code=body?.code==null?null:Number(body.code);delete state.store.ncblEnding;return done({httpAccepted:accepted,httpStatus:integer(response.status),code,message:null,exceptionType:null,failureReason:accepted&&code===200?null:response.error||'UNAVAILABLE',endpoint:API+'/eapi/feedback/weblog',ncbl:state.historyNcbl},state,context);}
 
 // Web sessions report the desktop NCBL play logs (_plv/_pld) to clientlog3.
@@ -805,42 +811,65 @@ const PC_NCBL_VERSION_CODE = '205293';
 const PC_NCBL_OS_VERSION = 'Microsoft-Windows-10-Professional-build-19045-64bit';
 const PC_NCBL_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/';
 
+function pcNcblToken(value, max = 512, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max || /[^\x20-\x7e]/.test(trimmed) || trimmed.includes(';')) return fallback;
+  return trimmed;
+}
+
+function pcNcblVersion(session, pcCookie) {
+  if (!pcCookie) return {version: PC_NCBL_APP_VERSION, versionCode: PC_NCBL_VERSION_CODE};
+  const rawAppver = pcNcblToken(token(session, 'appver'), 64);
+  const rawCode = pcNcblToken(token(session, 'versioncode'), 32);
+  const fourPart = rawAppver.match(/^([0-9]+\.[0-9]+\.[0-9]+)\.([0-9]+)$/);
+  if (fourPart) return {version: fourPart[1], versionCode: fourPart[2]};
+  const threePart = rawAppver.match(/^([0-9]+\.[0-9]+\.[0-9]+)$/);
+  if (threePart) {
+    return {
+      version: threePart[1],
+      versionCode: /^[0-9]+$/.test(rawCode) ? rawCode : PC_NCBL_VERSION_CODE,
+    };
+  }
+  return {version: PC_NCBL_APP_VERSION, versionCode: PC_NCBL_VERSION_CODE};
+}
+
 function pcNcblContext(context, state) {
   const session = cookie(context, state.store);
   const musicU = token(session, 'MUSIC_U');
-  if (!musicU) return null;
+  if (!musicU || musicU.length > 4096 || /[^\x20-\x7e]/.test(musicU)) return null;
   const identity = wireIdentity(context, state.store);
   let nnidTime = Number(identity.nnidTime);
-  if (!Number.isFinite(nnidTime) || nnidTime <= 0) {
+  if (!Number.isSafeInteger(nnidTime) || nnidTime <= 0) {
     nnidTime = Date.now();
     identity.nnidTime = nnidTime;
     state.store.wireIdentity = JSON.stringify(identity);
   }
-  const version = token(session, 'appver') || PC_NCBL_APP_VERSION;
-  const versionCode = token(session, 'versioncode') || PC_NCBL_VERSION_CODE;
+  const pcCookie = token(session, 'os').toLowerCase() === 'pc';
+  const {version, versionCode} = pcNcblVersion(session, pcCookie);
   return {
     app: {
-      nsm: token(session, 'WEVNSM') || '1.0.0',
-      cid: token(session, 'WNMCID') || identity.wnmcid,
-      channel: token(session, 'channel') || 'netease',
+      nsm: pcNcblToken(token(session, 'WEVNSM'), 64, '1.0.0'),
+      cid: pcNcblToken(token(session, 'WNMCID'), 128, identity.wnmcid),
+      channel: pcCookie ? pcNcblToken(token(session, 'channel'), 64, 'netease') : 'netease',
       version,
       versionCode,
     },
     device: {
-      id: token(session, 'deviceId') || token(session, 'sDeviceId') || '',
-      ti: token(session, 'NMTID') || identity.nmtid,
-      sign: token(session, 'clientSign') || '',
-      model: token(session, 'mode') || token(session, 'mobilename') || '',
-      nnid: token(session, '_ntes_nnid') || (identity.nuid + ',' + nnidTime),
-      nuid: token(session, '_ntes_nuid') || identity.nuid,
-      csrf: token(session, '__csrf') || identity.csrf,
+      id: pcCookie ? pcNcblToken(token(session, 'deviceId') || token(session, 'sDeviceId'), 256) : '',
+      ti: pcNcblToken(token(session, 'NMTID'), 128, identity.nmtid),
+      sign: pcCookie ? pcNcblToken(token(session, 'clientSign'), 256) : '',
+      model: pcCookie ? pcNcblToken(token(session, 'mode') || token(session, 'mobilename'), 128) : '',
+      nnid: pcNcblToken(token(session, '_ntes_nnid'), 128, identity.nuid + ',' + nnidTime),
+      nuid: pcNcblToken(token(session, '_ntes_nuid'), 128, identity.nuid),
+      csrf: pcNcblToken(token(session, '__csrf'), 128, identity.csrf),
       systemType: 'pc',
-      systemVersion: token(session, 'osver') || PC_NCBL_OS_VERSION,
+      systemVersion: (pcCookie && pcNcblToken(token(session, 'osver'), 128)) || PC_NCBL_OS_VERSION,
     },
     auth: {
       token: musicU,
-      sessionId: token(session, 'JSESSIONID-WYYY') || '',
-      vipType: token(session, 'vipType') || '',
+      sessionId: pcNcblToken(token(session, 'JSESSIONID-WYYY'), 256),
+      vipType: pcNcblToken(token(session, 'vipType'), 32),
     },
   };
 }
@@ -890,16 +919,6 @@ function pcNcblCookie(ctx) {
   ].join('; ');
 }
 
-function historyMeta(snapshot) {
-  if (snapshot.platform === 'pc') return pcNcblMeta(snapshot.pcCtx);
-  return {
-    MUSIC_U: snapshot.musicU,
-    URS_APPID: snapshot.ursAppId,
-    appver: MOBILE_PROFILE.appver,
-    buildver: MOBILE_PROFILE.buildver,
-  };
-}
-
 function pcSnapshotHistory(context, state) {
   const ctx = pcNcblContext(context, state);
   if (!ctx) return null;
@@ -913,31 +932,19 @@ function pcSnapshotHistory(context, state) {
     songId,
     source,
     sourceId,
-    name: text(p.title, 1000),
-    artist: text(p.artist, 1000),
-    durationMs: integer(p.durationMs, 0, 0, Number.MAX_SAFE_INTEGER),
+    durationMs: pcNcblMs(p.durationMs),
     startedAtMs: integer(p.startedAtMs, 0, 1, Number.MAX_SAFE_INTEGER),
   };
 }
 
-function snapshotHistory(context, state) {
-  const kind = String(state.store?.sessionType || context.config?.sessionType || '').toLowerCase();
-  if (kind !== 'web') return mobileSnapshotHistory(context, state);
-  return pcSnapshotHistory(context, state);
+function pcNcblMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
-function pcNcblSong(snapshot, parameters) {
-  const totalMs = Number(parameters.durationMs) || Number(snapshot.durationMs) || 0;
-  const total = Math.max(1, Math.floor(totalMs / 1000));
-  return {
-    id: snapshot.songId,
-    name: snapshot.name || text(parameters.title, 1000),
-    artist: snapshot.artist || text(parameters.artist, 1000),
-    bitrate: 320,
-    level: 'exhigh',
-    vip: false,
-    time: total,
-  };
+function pcNcblDurationSeconds(snapshot, parameters) {
+  const totalMs = pcNcblMs(parameters.durationMs) || pcNcblMs(snapshot.durationMs);
+  return totalMs > 0 ? Math.max(1, Math.floor(totalMs / 1000)) : 0;
 }
 
 function pcNcblSource(snapshot) {
@@ -981,39 +988,39 @@ function pcNcblBuildPld(ctx, song, source, played, endReason, now) {
 function pcNcblRecord(snapshot, state) {
   const p = state.params.parameters;
   const start = state.params.action === 'recordPlaybackStart';
-  const song = pcNcblSong(snapshot, p);
+  const durationSeconds = pcNcblDurationSeconds(snapshot, p);
   const source = pcNcblSource(snapshot);
-  const now = Date.now();
-  const ts = Math.floor(now / 1000);
-  const raw = Number(p.playedDurationMs ?? ((Number(p.timeSeconds) || 0) * 1000));
-  const seconds = Number.isFinite(raw) ? Math.floor(raw / 1000) : 0;
-  const played = Math.max(1, Math.min(seconds, song.time));
+  const at = integer(start ? (p.startedAtMs || snapshot.startedAtMs) : p.endedAtMs, Date.now(), 1, Number.MAX_SAFE_INTEGER);
+  const ts = Math.floor(at / 1000);
+  const rawMs = p.playedDurationMs != null ? pcNcblMs(p.playedDurationMs) : pcNcblMs(p.timeSeconds) * 1000;
+  const rawSeconds = Math.floor(rawMs / 1000);
+  const played = durationSeconds > 0 ? Math.min(rawSeconds, durationSeconds) : rawSeconds;
+  const song = {
+    id: snapshot.songId,
+    bitrate: 320,
+    level: 'exhigh',
+    time: durationSeconds > 0 ? durationSeconds : (start ? 0 : played),
+  };
   const data = start
-    ? pcNcblBuildPlv(snapshot.pcCtx, song, source, now)
-    : pcNcblBuildPld(snapshot.pcCtx, song, source, played, text(p.endReason || 'interrupt', 100), now);
+    ? pcNcblBuildPlv(snapshot.pcCtx, song, source, at)
+    : pcNcblBuildPld(snapshot.pcCtx, song, source, played, text(p.endReason || 'interrupt', 100), at);
   return ts + '\u0001' + (start ? '_plv' : '_pld') + '\u0001' + JSON.stringify(data);
 }
 
-function ncblRecord(snapshot, state) {
-  if (snapshot && snapshot.platform === 'pc') return pcNcblRecord(snapshot, state);
-  return mobileNcblRecord(snapshot, state);
-}
-
 function historyPcEncoded(context, state, snapshot, result) {
-  if (typeof result?.bodyBase64 !== 'string') problem('UNAVAILABLE');
+  if (typeof result?.bodyBase64 !== 'string') {
+    state.historyNcbl = {fileAccepted: false};
+    return historyWeblog(context, state);
+  }
   const encoded = decodeBase64(result.bodyBase64);
   if (encoded.length > 196608) problem('INVALID_RESPONSE');
   const random = secureHex(context, 8);
-  const sequence = integer(state.store.pcHistorySequence, 0, 0, Number.MAX_SAFE_INTEGER);
-  state.store.pcHistorySequence = String(sequence + 1);
   const fileName = 'op_' + (10000 + (parseInt(random.slice(0, 6), 16) % 90000)) + '_0_' +
     (1 + parseInt(random.slice(6, 14), 16));
   const boundary = secureHex(context, 9);
-  const head = '--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + fileName +
-    '"\r\nContent-Type: multipart/form-data\r\n\r\n';
-  const tail = '\r\n--' + boundary + '--\r\n';
-  const ascii = value => Array.from(value).map(char => char.charCodeAt(0));
-  const bodyBytes = ascii(head).concat(encoded, ascii(tail));
+  const head = utf8Bytes('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + fileName +
+    '"\r\nContent-Type: multipart/form-data\r\n\r\n');
+  const tail = utf8Bytes('\r\n--' + boundary + '--\r\n');
   const ctx = snapshot.pcCtx;
   const request = {
     url: PC_NCBL_ENDPOINT,
@@ -1025,18 +1032,12 @@ function historyPcEncoded(context, state, snapshot, result) {
       'Accept-Language': 'zh-CN,zh;q=0.8',
       Cookie: pcNcblCookie(ctx),
     },
-    body: base64Bytes(bodyBytes),
+    body: base64Bytes(head.concat(encoded, tail)),
     bodyEncoding: 'base64',
     responseEncoding: 'utf8',
     errorResponse: true,
   };
   return {request, state: {...state, step: 'historyPcNcbl', historyFileName: fileName}};
-}
-
-function historyEncoded(context, state, result) {
-  const snapshot = historySnapshot(state);
-  if (snapshot && snapshot.platform === 'pc') return historyPcEncoded(context, state, snapshot, result);
-  return mobileHistoryEncoded(context, state, result);
 }
 
 function respondPcNcblHistory(response, state, context) {
@@ -1045,7 +1046,8 @@ function respondPcNcblHistory(response, state, context) {
     if (typeof response.body === 'string' && response.body.length <= 65536) body = parseJSON(response.body);
   } catch (_) {}
   const httpStatus = integer(response.status);
-  const code = body?.code == null ? null : Number(body.code);
+  const rawCode = body?.code == null ? null : Number(body.code);
+  const code = Number.isInteger(rawCode) ? rawCode : null;
   const accepted = httpStatus >= 200 && httpStatus < 300;
   const fileAccepted = accepted && code === 200 && array(body?.data?.successfiles).includes(state.historyFileName);
   delete state.store.ncblEnding;
@@ -1059,11 +1061,6 @@ function respondPcNcblHistory(response, state, context) {
     endpoint: PC_NCBL_ENDPOINT,
     ncbl: {fileAccepted, httpStatus, businessCode: code, skipped: false},
   }, state, context);
-}
-
-function respondHistory(response, state, context) {
-  if (state.step === 'historyPcNcbl') return respondPcNcblHistory(response, state, context);
-  return mobileRespondHistory(response, state, context);
 }
 
 function secureHex(context,index=0){const input=String(context.secureRandomBase64||'');if(!/^[A-Za-z0-9+/]+={0,2}$/.test(input)||input.length<44)problem('UNSUPPORTED');const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',bytes=[];let bits=0,buffer=0;for(const char of input){if(char==='=')break;buffer=(buffer<<6)|alphabet.indexOf(char);bits+=6;if(bits>=8){bits-=8;bytes.push((buffer>>>bits)&255);if(bytes.length===16*(index+1))break;}}if(bytes.length<16*(index+1))problem('UNSUPPORTED');return bytes.slice(index*16,index*16+16).map(value=>value.toString(16).padStart(2,'0')).join('');}
@@ -1097,6 +1094,7 @@ function resumeEffect(params,context){
   return historyWeblog(context,state);
  }
  if(effect.ok!==true){
+  if(state.phase==='historyEncoded')delete state.store.ncblEnding;
   const result={status:effect.code==='CANCELLED'?'cancelled':'failed',code:text(effect.code||'UNAVAILABLE',100)};
   return phoneBinding?{result}:done(result,state,context);
  }

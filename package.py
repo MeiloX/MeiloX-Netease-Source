@@ -17,6 +17,7 @@ payload = BytesIO()
 with zipfile.ZipFile(payload, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as package:
     for name in ('manifest.json', 'index.js', 'LICENSE', 'NOTICE'):
         info = zipfile.ZipInfo(name, date_time=(2026, 11, 7, 0, 0, 0))
+        info.create_system = 3
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = 0o100644 << 16
         package.writestr(info, (root / name).read_bytes())
