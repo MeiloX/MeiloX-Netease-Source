@@ -23,6 +23,34 @@ const NETEASE_VIP_ICONS={
   'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582305307/8bab/f0f1/ba3f/3f574fb88acef4c7e5bc441d2f12fd5b.png'
  ],
 };
+// NetEase's Android animated WebP badges from /api/vipnewcenter/app/vip/logo (osTypeList=2).
+// The two arrays follow the service's flash.v0 through flash.v7 order.
+const NETEASE_DYNAMIC_VIP_ICONS={
+ vipIcon:[
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141379825/38a5/43a5/79d3/b71cbffe50f3bd5d21fea4fee0f28433.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141387354/ccf7/52e6/a3c7/edcb0a1bddc423b8efd23a55e70ecff1.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141390014/d816/86b3/2db8/631f4468ca344af5caad8d1875d0453e.webp',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141390012/8f22/7796/8597/3c4e43ad7036268bd80ec4a4d7623d61.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141385845/1920/a68a/ee92/8f89aff7cbc6122eeb7c2d78e0b7c5fc.webp',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141386672/0d87/87cf/93f7/7ec3aad495032568774a84f964806303.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141388259/2ff9/0285/5c0d/67aabccc4753db74b7f3aee9e485bf7d.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32141388261/a2e9/3284/e98d/937112ec4f5a78553946211a9794eb21.webp'
+ ],
+ svipIcon:[
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32583288176/8e6a/f3d5/3255/9328d77966414188659c9c07dbe6a13e.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582487464/2e1f/ecdc/229f/cbd1adbf4f4e2152424affdbcc6068a1.webp',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582487465/131d/6e6a/8b8d/375f2af414ef6aa599ab4bb26c2f3333.webp',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582486577/ab6f/56b2/32fd/0f4f364a25a9da04bbf2ce43cde75314.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582489371/5955/f627/5eb6/ec7bb5007dcdec759352fc2d02b1c805.webp',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582486576/eca5/2cd4/7de6/cabfdcbd5b9128f6691eb740615dec17.webp',
+  'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582487467/9486/1d22/0ffd/b31ece10bfab6821ee61d53f86114def.webp',
+  'https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/32582487466/d33c/1c00/03f4/11bb2079fc3623156679d27f9b99fcb4.webp'
+ ],
+};
+function animatedBadgeUrl(value){
+ const url=artwork(value);
+ return url&&/\.(?:webp|gif)(?:$|\?)/i.test(url)?url:'';
+}
 function membershipFromRights(rights){
  const now=Number(rights.now)||Date.now();
  const tiers=[
@@ -41,7 +69,17 @@ function membershipFromRights(rights){
   const packageIcon=key==='musicPackage'&&Number(entitlement.vipCode)===220
    ?'https://p5.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/21892874340/50e6/e81d/5292/2d693cbb98954e28d4d9fdb11be99a8b.png':'';
   const iconUrl=artwork(rights.memberLogo?.url)||artwork(entitlement.iconUrl)||NETEASE_VIP_ICONS[icons]?.[level]||packageIcon;
-  return {label:level?title+' '+level:title,...(iconUrl?{iconUrl}:{})};
+  const dynamicIconUrl=animatedBadgeUrl(rights.memberLogo?.dynamicUrl)
+   ||animatedBadgeUrl(rights.memberLogo?.flashUrl)
+   ||animatedBadgeUrl(rights.memberLogo?.url)
+   ||animatedBadgeUrl(entitlement.dynamicIconUrl)
+   ||NETEASE_DYNAMIC_VIP_ICONS[icons]?.[level]
+   ||'';
+  return {
+   label:level?title+' '+level:title,
+   ...(iconUrl?{iconUrl}:{}),
+   ...(dynamicIconUrl&&dynamicIconUrl!==iconUrl?{dynamicIconUrl}:{})
+  };
  }
  return null;
 }

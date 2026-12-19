@@ -2,7 +2,7 @@
 
 A removable NetEase Music source for MeiloX source API 2. Protocol recipes, endpoint selection, request fields, and response projection live in this repository. Shared presentation, playback, local data, and multi-source lyrics remain host features.
 
-The optional `membership` on `account.get`, `accountProfile` and `accountDetail.profile` contains a display label and an optional official badge URL. Signed-in profiles use NetEase's current VIP entitlements and its Android badge artwork for Black Vinyl VIP, SVIP and supported music packages. Public profiles use the rights included in their profile response.
+The optional `membership` on `account.get`, `accountProfile` and `accountDetail.profile` contains a display label, an optional official badge URL, and an optional animated badge URL (`dynamicIconUrl`). Signed-in profiles use NetEase's current VIP entitlements and its Android static and animated WebP badge artwork for Black Vinyl VIP, SVIP and supported music packages. Public profiles use the rights included in their profile response.
 
 Version 0.1.12 declares immutable concurrent reads for catalog, playback and read-only feature requests, restores one-read quality catalogs, preserves podcast follow-up request phases, and retains bounded album indexes and first-page metadata for host reuse. It declares `*.music.126.net` for NetEase audio and artwork CDNs, including the `m803.music.126.net` host returned for valid lossless resources. It retains server shuffle requests, complete playlist indexes, bulk track metadata, and official Android experiment configuration. The host owns account state, playlist indexes, metadata caches, prefetching, and the local shuffle algorithm.
 
@@ -33,7 +33,7 @@ npm run package
 
 The root `netease.meisource` serves version 0.1.23 for the signed stable MeiloX 2.0.0 APK. The previous market archive, version 0.1.24, remains available at its [source commit](https://github.com/MeiloX/MeiloX-Netease-Source/blob/be04f7d2e87afe75b7ac060414c99dc5960c5110/netease.meisource). All archives use source API 2, ID `org.meilox.source.netease`, and provider `netease`.
 
-The first host with the NetEase Android 9.6.43 environment uses `bundled/0.1.25/netease.meisource`. Hosts supporting `y.music.163.com` mobile share links for songs, playlists, albums and artists use `bundled/0.1.26/netease.meisource`. Hosts supporting Web session desktop NCBL playback reporting to `clientlog3.music.163.com` use `bundled/0.1.27/netease.meisource`. Keep each published archive unchanged and bump the version before changing its contents.
+The first host with the NetEase Android 9.6.43 environment uses `bundled/0.1.25/netease.meisource`. Hosts supporting `y.music.163.com` mobile share links for songs, playlists, albums and artists use `bundled/0.1.26/netease.meisource`. Hosts supporting Web session desktop NCBL playback reporting to `clientlog3.music.163.com` use `bundled/0.1.27/netease.meisource`. Hosts supporting animated VIP badges (`dynamicIconUrl`), canonical `p1.music.126.net` artwork URLs, official conversation identity preservation, and Web desktop NCBL reporting use `bundled/0.1.28/netease.meisource`. Keep each published archive unchanged and bump the version before changing its contents.
 
 When updating the host, copy the versioned archive into its assets and update the market path and pinned SHA-256 together. Promote that archive to the market root only after the signed stable APK's bundled archive and pinned SHA-256 both match it.
 

@@ -181,6 +181,7 @@ for(const [operation,params] of [['account.get',{}],['feature.invoke',{feature:'
  assert.equal(JSON.parse(result.requests[1].body).userId,'7');
  assert.equal(result.result.result.membership.label,'黑胶 SVIP 7');
  assert(result.result.result.membership.iconUrl.endsWith('3f574fb88acef4c7e5bc441d2f12fd5b.png'));
+ assert(result.result.result.membership.dynamicIconUrl.endsWith('11bb2079fc3623156679d27f9b99fcb4.webp'));
 }
 const expiredPlus={...vipRights,redplus:{vipCode:300,expireTime:999}};
 assert.equal(value('account.get',{},[vipProfile,{code:200,data:expiredPlus}]).membership.label,'黑胶 VIP 7');
@@ -691,9 +692,9 @@ for(const action of ['comments','floorComments']){
  },[{code:200,data:{comments:[commentFixture]}}],anonymous).data.comments[0];
  assert.equal(projected.user.avatarUrl,'https://p1.music.126.net/avatar.jpg?param=36y36');
  assert.equal(projected.beReplied[0].user.avatarUrl,projected.user.avatarUrl);
- for(const key of commentArtworkKeys)assert.equal(projected.images[key],'https://p2.music.126.net/'+key+'.jpg');
+ for(const key of commentArtworkKeys)assert.equal(projected.images[key],'https://p1.music.126.net/'+key+'.jpg');
  assert.deepEqual(projected.emptyImages,commentFixture.emptyImages);
- assert.deepEqual(projected.secureImages,commentFixture.secureImages);
+ assert.deepEqual(projected.secureImages,{avatarUrl:'https://p1.music.126.net/avatar.jpg?param=36y36'});
  assert.equal(projected.content,commentFixture.content);
  assert.equal(projected.commentId,'9');
  assert.equal(projected.user.userId,'7');
@@ -1347,7 +1348,7 @@ const homeSecond=drive('feed.home',{cursor:homeFirst.result.result.nextCursor,of
 assert.equal(drive('feed.home',{},[{code:200,data:{blocks:[],hasMore:true,cursor:1}}]).result.error,'INVALID_RESPONSE');assert.equal(drive('feed.home',{cursor:homeFirst.result.result.nextCursor},[{code:200,data:{blocks:[],hasMore:true,cursor:1,blockCodeOrderList:['PAGE_RECOMMEND_RADAR']}}]).result.error,'INVALID_RESPONSE');
 const filteredHome=value('feed.home',{},[{code:200,data:{blocks:[{positionCode:'AD'}],hasMore:true,cursor:1,blockCodeOrderList:['PAGE_RECOMMEND_RADAR']}}]);assert.deepEqual(filteredHome.sections,[]);assert.equal(filteredHome.hasMore,true);
 const officialMessageRows=[{userInfoVO:{userInfoDetailList:[{userId:9003,nickname:'Secretary',avatarUrl:'https://p1.music.126.net/secretary.png',avatarDetail:{identityIconUrl:'https://p1.music.126.net/verified.png'}}]},lastMsg:{time:2000,briefText:'Shared an album'},msgCountVO:{unreadCount:3}},{userInfoVO:{userInfoDetailList:[{userId:100,nickname:'Underlying account'}]},lastMsg:{time:1000,briefText:'Notice',noticeAccountFlag:true,noticeAccount:{name:'Music Benefits',avatarUrl:'https://p1.music.126.net/notice.png'}}}];
-const officialMessage=drive('feature.invoke',{feature:'messages',action:'officialConversations',parameters:{before:123456789,limit:20}},[{code:200,data:{more:true,records:JSON.stringify(officialMessageRows)}}]);const aggregation=JSON.parse(JSON.parse(officialMessage.requests[0].body).dialogueAggregationQueryMeta);assert.deepEqual(aggregation,{aggregationType:1,relatedId:8888,time:123456789,limit:20});assert.equal(officialMessage.result.result.nextTime,1000);assert.equal(officialMessage.result.result.conversations[0].fromUser.id,'9003');assert.equal(officialMessage.result.result.conversations[0].unreadCount,3);assert.equal(officialMessage.result.result.conversations[1].fromUser.nickname,'Music Benefits');assert.equal(featureValue('officialConversations',{},[{code:200,data:{more:true,records:[]}}]).hasMore,false);
+const officialMessage=drive('feature.invoke',{feature:'messages',action:'officialConversations',parameters:{before:123456789,limit:20}},[{code:200,data:{more:true,records:JSON.stringify(officialMessageRows)}}]);const aggregation=JSON.parse(JSON.parse(officialMessage.requests[0].body).dialogueAggregationQueryMeta);assert.deepEqual(aggregation,{aggregationType:1,relatedId:8888,time:123456789,limit:20});assert.equal(officialMessage.result.result.nextTime,1000);assert.equal(officialMessage.result.result.conversations[0].fromUser.id,'9003');assert.equal(officialMessage.result.result.conversations[0].unreadCount,3);assert.equal(officialMessage.result.result.conversations[1].fromUser.nickname,'Underlying account');assert.equal(featureValue('officialConversations',{},[{code:200,data:{more:true,records:[]}}]).hasMore,false);
 const devices=featureValue('devices',{},[{code:200,data:{userDeviceList:[{deviceKey:'old-key',deviceName:'Old phone',ifLoginDevice:false},{deviceKey:'current-key',deviceName:'Current phone',ifLoginDevice:true},{}]}}]);assert.equal(devices[0].key,'current-key');assert.equal(devices[0].current,true);assert.equal(devices.length,2);
 const authorizations=featureValue('authorizations',{},[{code:200,data:{records:[{clientId:'client-1',clientName:'Music app',accessToken:'secret'},{clientName:'invalid'}],page:{cursor:'next-page',more:true}}}]);assert.equal(authorizations.cursor,'next-page');assert.equal(authorizations.records[0].name,'Music app');assert(!JSON.stringify(authorizations).includes('secret'));
 const bindings=featureValue('bindings',{userId:'7'},[{code:200,bindings:[{type:5,tokenJsonStr:'{"nickname":"Bound profile","access_token":"secret"}'}]}]);assert.equal(bindings[0].displayName,'Bound profile');assert(!JSON.stringify(bindings).includes('secret'));
@@ -1435,6 +1436,7 @@ const overlayLogo='watermark&type=1&image=bG9nbw==&dx=0&dy=0';
 const processedCover=overlayBase+'%7CimageView=1';
 for(const divider of ['%7C','|'])assert.equal(pure('homeCoverWithoutOverlays('+JSON.stringify(overlayBase+divider+overlayCaption+divider+overlayLogo+divider+'imageView=1')+')'),processedCover);
 assert.equal(pure('homeCoverWithoutOverlays('+JSON.stringify(overlayBase)+')'),overlayBase);assert.equal(pure('homeCoverWithoutOverlays("https://p1.music.126.net/a.jpg?watermark&type=1&image=label")'),'https://p1.music.126.net/a.jpg');
+assert.equal(pure('artwork("http://p4.music.126.net/a.jpg")'),'https://p1.music.126.net/a.jpg');assert.equal(pure('artwork("https://p6.music.126.net/obj/badge.webp")'),'https://p6.music.126.net/obj/badge.webp');
 const captionedResource=(id,title,coverText,tags)=>cardResource('playList',String(id),{title,singleLineTitle:'Ignored playlist single-line title',coverImg:overlayBase+'%7C'+overlayCaption+'%7C'+overlayLogo+'%7CimageView=1',resourceExtInfo:{coverText},resourceInteractInfo:{playCount:'12.3万'},tags});
 const squareBlocks=[
  {positionCode:'PAGE_RECOMMEND_RADAR',dslData:{blockResource:{resources:[captionedResource(201,'私人雷达',['私人',' 雷达'],[]),captionedResource(202,'Only subtitle',null,[])]}}},
