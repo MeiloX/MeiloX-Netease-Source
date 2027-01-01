@@ -54,7 +54,7 @@ function rejectLogin(apiCode,message,state,context,clearToken=false){
   if(!storage&&context.readOnlyStorage!==true)storage=newStore(context);
   if(storage){delete storage.ursLoginToken;delete storage.pendingPhoneReuse;}
  }
- return {result:{status:'rejected',message},...(storage?{storage}:{}),diagnostic:{reason:'api-error',apiCode}};
+ return {result:{status:'rejected',message,...(apiCode===8821?{captchaRequired:true}:{})},...(storage?{storage}:{}),diagnostic:{reason:'api-error',apiCode}};
 }
 function normalizePhone(p){const phone=text(p.phone,21).trim(),countryCode=text(p.countryCode||'86',5).trim().replace(/^\+/,'');if(!/^[0-9]{5,20}$/.test(phone)||!/^[0-9]{1,4}$/.test(countryCode))problem('INVALID_RESPONSE');return {phone,countryCode,username:countryCode==='86'?phone:countryCode+'-'+phone};}
 function ursRequest(path,parameters,body,context,state,host=state.ursPreferredHost||URS_PRIMARY_HOST){

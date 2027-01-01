@@ -841,7 +841,7 @@ const mobileVerificationMessage='网易云音乐要求安全验证，请先在�
 const verificationResponse={status:200,body:'{"code":8821}',setCookies:['MUSIC_U=unverified-session; Path=/']};
 const loginVerificationRequired=clone(plugin.onResponse('feature.invoke',verificationResponse,incomingSmsFinal.state,incomingSmsPendingContext));
 assert.deepEqual(loginVerificationRequired,{
- result:{status:'rejected',message:mobileVerificationMessage},
+ result:{status:'rejected',message:mobileVerificationMessage,captchaRequired:true},
  diagnostic:{reason:'api-error',apiCode:8821},
 });
 assert.equal(outgoingSmsFinal.state.params.action,'requestMobileSmsCode');
